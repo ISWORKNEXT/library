@@ -1,0 +1,54 @@
+"""Install the local package in a fresh app and test against a real database."""
+from pathlib import Path
+import resource
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+
+PACKAGE = Path(__file__).resolve().parents[1]
+EXAMPLE = PACKAGE.parents[1] / "examples" / "player-count"
+
+
+def luma(cwd, *args):
+    return subprocess.check_output(["luma", *args], cwd=cwd, text=True, timeout=30).strip()
+
+
+def main():
+    # Repeated queries should close their database handles even on error.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft > 64:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        db = root / "test scores.db"
+        missing = root / "missing.db"
+        conn = sqlite3.connect(db)
+        try:
+            conn.executescript("""
+                CREATE TABLE players(score INTEGER);
+                INSERT INTO players VALUES (999), (1000), (1500);
+            """)
+        finally:
+            conn.close()
+        before = db.read_bytes()
+
+        luma(root, "new", "consumer")
+        app = root / "consumer"
+        shutil.copyfile(PACKAGE / "tests/query.lm", app / "src/main.lm")
+        with (app / "luma.toml").open("a") as manifest:
+            manifest.write('\n[dependencies.native]\nlibs = ["sqlite3"]\n')
+        luma(app, "install", "--path", str(PACKAGE))
+        luma(app, "check")
+        for mode in ([], ["--release"]):
+            out = luma(app, "run", *mode, "--", db, missing)
+            assert out == "sqlite checks passed", out
+            count = luma(EXAMPLE, "run", *mode, "--", db)
+            assert count == "2", count
+            assert not missing.exists() and db.read_bytes() == before
+            print("release" if mode else "debug", "passed")
+
+
+if __name__ == "__main__":
+    main()

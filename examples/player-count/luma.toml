@@ -1,0 +1,11 @@
+[package]
+name = "player_count"
+version = "0.1.0"
+edition = "2026"
+luma_version = "0.10.7"
+
+[dependencies.native]
+libs = ["sqlite3"]
+
+[dependencies]
+sqlite = { path = "../../database/sqlite" }

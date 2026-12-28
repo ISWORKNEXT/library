@@ -1,0 +1,74 @@
+extern "C" function sqlite3_open_v2(path: str, db: ptr, flags: i32, vfs: ptr): i32;
+extern "C" function sqlite3_close(db: ptr): i32;
+extern "C" function sqlite3_prepare_v2(db: ptr, sql: str, size: i32, stmt: ptr, tail: ptr): i32;
+extern "C" function sqlite3_stmt_readonly(stmt: ptr): i32;
+extern "C" function sqlite3_bind_parameter_count(stmt: ptr): i32;
+extern "C" function sqlite3_bind_int64(stmt: ptr, index: i32, value: i64): i32;
+extern "C" function sqlite3_step(stmt: ptr): i32;
+extern "C" function sqlite3_column_count(stmt: ptr): i32;
+extern "C" function sqlite3_column_type(stmt: ptr, index: i32): i32;
+extern "C" function sqlite3_column_int64(stmt: ptr, index: i32): i64;
+extern "C" function sqlite3_finalize(stmt: ptr): i32;
+
+// The caller owns the statement and finalizes it on every return path.
+function readScalar(stmt: ptr, value: i64): Result<i64, i64> {
+    const row = 100;
+    const done = 101;
+    const integer = 1;
+    unsafe {
+        if (sqlite3_stmt_readonly(stmt) == 0 || sqlite3_bind_parameter_count(stmt) != 1) {
+            return err(-1);
+        }
+        const bound = sqlite3_bind_int64(stmt, 1, value);
+        if (bound != 0) { return err(bound); }
+        const first = sqlite3_step(stmt);
+        if (first == done) { return err(-2); }
+        if (first != row) { return err(first); }
+        if (sqlite3_column_count(stmt) != 1 || sqlite3_column_type(stmt, 0) != integer) {
+            return err(-3);
+        }
+        const answer = sqlite3_column_int64(stmt, 0);
+        const next = sqlite3_step(stmt);
+        if (next == row) { return err(-4); }
+        if (next != done) { return err(next); }
+        return ok(answer);
+    }
+}
+
+function query(db: ptr, sql: str, value: i64): Result<i64, i64> {
+    let stmt: ptr = 0;
+    let tail: ptr = 0;
+    unsafe {
+        const prepared = sqlite3_prepare_v2(db, sql, -1, addrOf(stmt), addrOf(tail));
+        if (prepared != 0) { return err(prepared); }
+        if (stmt == 0) { return err(-1); }
+        // SQLite prepares only the first statement. Reject other trailing input.
+        while (memRead8(tail) != 0) {
+            const c = memRead8(tail);
+            if (c != 32 && (c < 9 || c > 13)) {
+                sqlite3_finalize(stmt);
+                return err(-1);
+            }
+            tail += 1;
+        }
+        const result = readScalar(stmt, value);
+        sqlite3_finalize(stmt);
+        return result;
+    }
+}
+
+// Use an application-defined SQL statement with a single ?1 parameter.
+export function queryInt(path: str, sql: str, value: i64): Result<i64, i64> {
+    const readOnly: i32 = 1;
+    let db: ptr = 0;
+    unsafe {
+        const opened = sqlite3_open_v2(path, addrOf(db), readOnly, 0);
+        if (opened != 0) {
+            if (db != 0) { sqlite3_close(db); }
+            return err(opened);
+        }
+        const result = query(db, sql, value);
+        sqlite3_close(db);
+        return result;
+    }
+}

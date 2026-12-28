@@ -1,0 +1,17 @@
+import { queryInt } from "sqlite";
+import * as os from "os";
+
+function main() {
+    if (os.argc() != 2) {
+        println("Usage: player_count PATH");
+        os.exit(2);
+    }
+    const result = queryInt(os.argStr(1), "SELECT count(*) FROM players WHERE score >= ?1", 1000);
+    switch (result) {
+        case ok(count): println(count);
+        case err(code): {
+            println(`Query failed (${code})`);
+            os.exit(1);
+        }
+    }
+}

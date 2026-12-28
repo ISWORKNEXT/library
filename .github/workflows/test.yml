@@ -1,0 +1,32 @@
+name: Library tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SQLite headers and library
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev
+      - name: Install Luma 0.10.7
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/luma-lang/luma/releases/download/v0.10.7/luma-linux-x86_64 -o luma
+          echo 'f14bf6adad04c7d1189c0b49f80aa2bc2652d9b0c8aae1ce2d0c762fde111d2b  luma' | sha256sum -c
+          chmod +x luma
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Check formatting and run SQLite integration tests
+        run: |
+          luma -V
+          luma fmt --check database/sqlite/src/main.lm database/sqlite/tests/query.lm examples/player-count/src/main.lm
+          python3 database/sqlite/tests/run.py
