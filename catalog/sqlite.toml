@@ -1,0 +1,2 @@
+latest = "0.1.0"
+"0.1.0" = { git = "https://github.com/luma-lang/library.git", rev = "4b167561fbef10313610298bd8af7e87c1a8d232", subdir = "database/sqlite" }

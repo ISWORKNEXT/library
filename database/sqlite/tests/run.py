@@ -17,7 +17,9 @@ def luma(cwd, *args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--git", action="store_true", help="install from HEAD and verify the lock")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--catalog", action="store_true", help="install by name and exact version")
+    mode.add_argument("--git", action="store_true", help="install from HEAD and verify the lock")
     args = parser.parse_args()
     # Repeated queries should close their database handles even on error.
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -43,17 +45,29 @@ def main():
         shutil.copyfile(PACKAGE / "tests/query.lm", app / "src/main.lm")
         with (app / "luma.toml").open("a") as manifest:
             manifest.write('\n[dependencies.native]\nlibs = ["sqlite3"]\n')
-        if args.git:
+        if args.catalog:
+            import tomllib
+
+            catalog = PACKAGE.parents[1] / "catalog/sqlite.toml"
+            releases = tomllib.loads(catalog.read_text())
+            version = releases["latest"]
+            luma(app, "install", "sqlite")
+            pins = (app / "luma.lock").read_bytes()
+            assert releases[version]["rev"].encode() in pins
+            luma(app, "install", f"sqlite@{version}")
+            assert pins == (app / "luma.lock").read_bytes()
+        elif args.git:
             repo = PACKAGE.parents[1]
             commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
             luma(app, "install", "--git", repo.as_uri(), "--rev", commit,
                  "--subdir", PACKAGE.relative_to(repo).as_posix())
             assert commit in (app / "luma.lock").read_text()
+        else:
+            luma(app, "install", "--path", str(PACKAGE))
+        if args.git or args.catalog:
             (app / ".luma").rename(root / "original-cache")
             luma(app, "install", "--locked")
             luma(app, "install", "--locked", "--offline")
-        else:
-            luma(app, "install", "--path", str(PACKAGE))
         luma(app, "check")
         for mode in ([], ["--release"]):
             out = luma(app, "run", *mode, "--", db, missing)
