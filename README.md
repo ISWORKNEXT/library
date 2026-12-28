@@ -1,6 +1,6 @@
 # Luma libraries
 
-Each directory with a library manifest is a separate package. Install the package you need from a local checkout with the [full Luma compiler](https://luma.mindhas403.dev/learn/get-started/).
+Each directory with a library manifest is a separate package. Install a pinned Git commit or use a local checkout with the [full Luma compiler](https://luma.mindhas403.dev/learn/get-started/).
 
 | Package | What it does | Requirements |
 | --- | --- | --- |
@@ -21,18 +21,26 @@ The example prints `2`, the number of players with a score of at least 1,000. Se
 
 ## Use a package in your project
 
-With `library` and your project next to each other, run this from the project directory.
+With the full Luma 0.10.8 compiler and Git on your PATH, run this from your project directory.
+
+```sh
+luma install --git https://github.com/luma-lang/library.git --rev 4b167561fbef10313610298bd8af7e87c1a8d232 --subdir database/sqlite
+```
+
+Commit `luma.toml` and `luma.lock`. A teammate can run `luma install --locked` to restore the same sources. For an offline check of an existing cache, run `luma install --locked --offline`.
+
+For local development or Luma 0.10.7, put the `library` checkout next to your project and use a path instead.
 
 ```sh
 luma install --path ../library/database/sqlite
 ```
 
-The installer records a path in your application's `luma.toml`. Changes in the checkout are visible on the next build. For SQLite, also [declare the native dependency](database/sqlite/#installation) in the application manifest.
+A local install records a path in your application's `luma.toml`. Changes in the checkout are visible on the next build. For either installation method, [declare the native dependency](database/sqlite/#installation) in the application manifest.
 
 ## Contributing a package
 
 Choose a directory such as `database/sqlite`. Give the package its own `luma.toml`, version, source, usage example and tests. State which platforms you tested and list any native dependencies. Keep native calls inside the package so callers can use ordinary Luma types.
 
-To test the SQLite package on Linux x86-64, run `python3 database/sqlite/tests/run.py` from this directory. It installs the package into a temporary project, creates a database and checks debug and release builds.
+To test the SQLite package on Linux x86-64, run `python3 database/sqlite/tests/run.py` from this directory. It installs the package into a temporary project, creates a database and checks debug and release builds. With Luma 0.10.8 or later, add `--git` to test a pinned checkout of the current commit instead.
 
 [Package guide](https://luma.mindhas403.dev/learn/libraries/) · [Compiler](https://github.com/luma-lang/luma) · [MIT license](LICENSE)

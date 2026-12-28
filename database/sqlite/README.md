@@ -4,7 +4,13 @@ This experimental package reads one integer from an existing SQLite database. Th
 
 ## Installation
 
-Install a C linker and SQLite development files. On Ubuntu, the packages are `build-essential` and `libsqlite3-dev`. From a Luma project next to the `library` checkout, run the following command.
+Install a C linker and SQLite development files. On Ubuntu, the packages are `build-essential` and `libsqlite3-dev`. With the full Luma 0.10.8 compiler, install this package from a specific commit.
+
+```sh
+luma install --git https://github.com/luma-lang/library.git --rev 4b167561fbef10313610298bd8af7e87c1a8d232 --subdir database/sqlite
+```
+
+For an editable install or Luma 0.10.7, use a local `library` checkout next to your application instead.
 
 ```sh
 luma install --path ../library/database/sqlite

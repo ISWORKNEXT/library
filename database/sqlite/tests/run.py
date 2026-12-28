@@ -1,4 +1,5 @@
-"""Install the local package in a fresh app and test against a real database."""
+"""Install the SQLite package in a fresh app and test against a real database."""
+import argparse
 from pathlib import Path
 import resource
 import shutil
@@ -15,6 +16,9 @@ def luma(cwd, *args):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--git", action="store_true", help="install from HEAD and verify the lock")
+    args = parser.parse_args()
     # Repeated queries should close their database handles even on error.
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft > 64:
@@ -39,7 +43,17 @@ def main():
         shutil.copyfile(PACKAGE / "tests/query.lm", app / "src/main.lm")
         with (app / "luma.toml").open("a") as manifest:
             manifest.write('\n[dependencies.native]\nlibs = ["sqlite3"]\n')
-        luma(app, "install", "--path", str(PACKAGE))
+        if args.git:
+            repo = PACKAGE.parents[1]
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            luma(app, "install", "--git", repo.as_uri(), "--rev", commit,
+                 "--subdir", PACKAGE.relative_to(repo).as_posix())
+            assert commit in (app / "luma.lock").read_text()
+            (app / ".luma").rename(root / "original-cache")
+            luma(app, "install", "--locked")
+            luma(app, "install", "--locked", "--offline")
+        else:
+            luma(app, "install", "--path", str(PACKAGE))
         luma(app, "check")
         for mode in ([], ["--release"]):
             out = luma(app, "run", *mode, "--", db, missing)
