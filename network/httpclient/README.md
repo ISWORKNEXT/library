@@ -7,8 +7,9 @@ libsoup 3 and a GIO TLS backend. On Ubuntu install `build-essential`,
 
 ## Read a response
 
-In your Luma project, run `luma install --path ../library/network/httpclient`
-with the path to this checkout. Add these native libraries to `luma.toml`.
+In your project run `luma install httpclient@0.1.0`. To test a local
+checkout use `luma install --path ../library/network/httpclient`.
+Add these native libraries to `luma.toml`.
 
 ```toml
 [dependencies.native]

@@ -7,6 +7,7 @@ import pwd
 import resource
 import shutil
 import subprocess
+import sys
 import tempfile
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -76,7 +77,11 @@ if __name__ == "__main__":
         shutil.copyfile(PACKAGE / "tests/consumer.lm", app / "src/main.lm")
         with (app / "luma.toml").open("a") as manifest:
             manifest.write('\n[dependencies.native]\nlibs = ["pq"]\n')
-        run(app, "luma", "install", "--path", PACKAGE)
+        if "--catalog" in sys.argv:
+            run(app, "luma", "install", "postgresql@0.1.0")
+            run(app, "luma", "install", "--locked", "--offline")
+        else:
+            run(app, "luma", "install", "--path", PACKAGE)
         run(app, "luma", "check")
         with cluster(root) as local:
             soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)

@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import ssl
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 import time
@@ -78,7 +79,11 @@ edition = "2026"
 [dependencies.native]
 libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
 """)
-    subprocess.run(["luma", "install", "--path", PACKAGE], cwd=root, check=True)
+    if "--catalog" in sys.argv:
+        subprocess.run(["luma", "install", "httpclient"], cwd=root, check=True)
+        subprocess.run(["luma", "install", "--locked", "--offline"], cwd=root, check=True)
+    else:
+        subprocess.run(["luma", "install", "--path", PACKAGE], cwd=root, check=True)
     cert, key = root / "server.pem", root / "server.key"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                     "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
