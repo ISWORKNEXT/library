@@ -28,8 +28,8 @@ multiple concurrent migration runners.
 
 ## Use the package
 
-From a project beside a local checkout of this repository, run
-`luma install --path ../library/database/postgresql`. Add the native
+From your project run `luma install postgresql@0.1.0`. To test a local
+checkout use `luma install --path ../library/database/postgresql`. Add the native
 library to the application's `luma.toml`.
 
 ```toml

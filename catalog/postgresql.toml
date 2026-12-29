@@ -1,0 +1,2 @@
+latest = "0.1.0"
+"0.1.0" = { git = "https://github.com/luma-lang/library.git", rev = "20b55d41ecf92d57ef26ba5214c722487b773cfd", subdir = "database/postgresql" }
