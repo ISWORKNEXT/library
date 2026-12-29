@@ -12,6 +12,8 @@ extern "C" function sqlite3_step(stmt: ptr): i32;
 extern "C" function sqlite3_column_count(stmt: ptr): i32;
 extern "C" function sqlite3_column_type(stmt: ptr, index: i32): i32;
 extern "C" function sqlite3_column_int64(stmt: ptr, index: i32): i64;
+extern "C" function sqlite3_column_text(stmt: ptr, index: i32): ptr;
+extern "C" function sqlite3_column_bytes(stmt: ptr, index: i32): i32;
 extern "C" function sqlite3_finalize(stmt: ptr): i32;
 
 // The caller owns the statement and finalizes it on every return path.
@@ -121,9 +123,8 @@ export "C" function lumaSqliteAuthorize(data: ptr, op: i32, a: ptr, b: ptr, sche
     return 0;
 }
 
-function bindAndStep(stmt: ptr, parts: Vec<Part>, start: i64): Result<i64, i64> {
+function bindParams(stmt: ptr, parts: Vec<Part>, start: i64): Result<i64, i64> {
     unsafe {
-        if (sqlite3_column_count(stmt) != 0) { return err(-5); }
         const count = sqlite3_bind_parameter_count(stmt) as i64;
         if (count > parts.len() - start) { return err(-6); }
         for (const i of 0..count) {
@@ -138,9 +139,17 @@ function bindAndStep(stmt: ptr, parts: Vec<Part>, start: i64): Result<i64, i64> 
             }
             if (code != 0) { return err(code); }
         }
+        return ok(start + count);
+    }
+}
+
+function bindAndStep(stmt: ptr, parts: Vec<Part>, start: i64): Result<i64, i64> {
+    unsafe {
+        if (sqlite3_column_count(stmt) != 0) { return err(-5); }
+        const next = bindParams(stmt, parts, start)?;
         const step = sqlite3_step(stmt);
         if (step != 101) { return err(step); }
-        return ok(start + count);
+        return ok(next);
     }
 }
 
@@ -196,5 +205,139 @@ export function transaction(path: str, parts: Vec<Part>): Result<i64, i64> {
         const closed = sqlite3_close(db);
         if (closed != 0) { return err(closed); }
         return result;
+    }
+}
+
+// The first element records the row width, even for an empty result.
+enum Cell {
+    Width(i64),
+    Integer(i64),
+    Text(str),
+    Null
+}
+
+export function rows(): Vec<Cell> {
+    return Vec<Cell>.new();
+}
+
+function readRows(stmt: ptr, parts: Vec<Part>, limit: i64, mut out: Vec<Cell>): Result<i64, i64> {
+    unsafe {
+        if (sqlite3_stmt_readonly(stmt) == 0) { return err(-1); }
+        const columns = sqlite3_column_count(stmt) as i64;
+        if (columns < 1) { return err(-1); }
+        const next = bindParams(stmt, parts, 1)?;
+        if (next != parts.len()) { return err(-6); }
+        out.push(Cell.Width(columns));
+        let count = 0;
+        let bytesLeft = 4194304;
+        while (true) {
+            const step = sqlite3_step(stmt);
+            if (step == 101) { return ok(count); }
+            if (step != 100) { return err(step); }
+            if (count >= limit || out.len() + columns > 100001) { return err(-7); }
+            for (const i of 0..columns) {
+                const col = i as i32;
+                const kind = sqlite3_column_type(stmt, col);
+                if (kind == 1) {
+                    out.push(Cell.Integer(sqlite3_column_int64(stmt, col)));
+                } else if (kind == 3) {
+                    // SQLite owns the pointer until the next step or finalize.
+                    const data = sqlite3_column_text(stmt, col);
+                    if (data == 0) { return err(7); }
+                    const n = sqlite3_column_bytes(stmt, col) as i64;
+                    if (n < 0 || n > bytesLeft) { return err(-7); }
+                    bytesLeft -= n;
+                    let text = StringBuilder.new();
+                    for (const j of 0..n) {
+                        const c = memRead8(data + j);
+                        if (c == 0) { return err(-3); }
+                        text.appendByte(c as u8);
+                    }
+                    out.push(Cell.Text(text.toString()));
+                } else if (kind == 5) {
+                    out.push(Cell.Null);
+                } else { return err(-3); }
+            }
+            count += 1;
+        }
+    }
+    return err(-1);
+}
+
+function selectRows(db: ptr, sql: str, parts: Vec<Part>, limit: i64, mut out: Vec<Cell>): Result<i64, i64> {
+    const stmt = prepare(db, sql)?;
+    const result = readRows(stmt, parts, limit, out);
+    unsafe { sqlite3_finalize(stmt); }
+    return result;
+}
+
+export function queryRows(path: str, parts: Vec<Part>, limit: i64, mut out: Vec<Cell>): Result<i64, i64> {
+    out.clear();
+    if (limit < 1) { return err(-7); }
+    if (parts.isEmpty()) { return err(-6); }
+    let sql = "";
+    switch (parts[0]) {
+        case Part.Sql(s): sql = s;
+        case Part.Integer(_): return err(-6);
+        case Part.Text(_): return err(-6);
+        case Part.Null: return err(-6);
+    }
+    let db: ptr = 0;
+    unsafe {
+        const opened = sqlite3_open_v2(path, addrOf(db), 1, 0);
+        if (opened != 0) {
+            if (db != 0) { sqlite3_close(db); }
+            return err(opened);
+        }
+        const result = selectRows(db, sql, parts, limit, out);
+        const closed = sqlite3_close(db);
+        if (closed != 0) { out.clear(); return err(closed); }
+        switch (result) {
+            case ok(count): return ok(count);
+            case err(code): { out.clear(); return err(code); }
+        }
+    }
+}
+
+function offset(out: Vec<Cell>, row: i64, col: i64): Result<i64, i64> {
+    if (out.isEmpty() || row < 0 || col < 0) { return err(-8); }
+    switch (out[0]) {
+        case Cell.Width(width): {
+            if (width <= 0 || col >= width || row >= (out.len() - 1) / width) { return err(-8); }
+            return ok(1 + row * width + col);
+        }
+        case Cell.Integer(_): return err(-8);
+        case Cell.Text(_): return err(-8);
+        case Cell.Null: return err(-8);
+    }
+}
+
+export function intAt(out: Vec<Cell>, row: i64, col: i64): Result<i64, i64> {
+    const i = offset(out, row, col)?;
+    switch (out[i]) {
+        case Cell.Integer(value): return ok(value);
+        case Cell.Text(_): return err(-3);
+        case Cell.Null: return err(-3);
+        case Cell.Width(_): return err(-3);
+    }
+}
+
+export function textAt(out: Vec<Cell>, row: i64, col: i64): Result<str, i64> {
+    const i = offset(out, row, col)?;
+    switch (out[i]) {
+        case Cell.Text(value): return ok(value);
+        case Cell.Integer(_): return err(-3);
+        case Cell.Null: return err(-3);
+        case Cell.Width(_): return err(-3);
+    }
+}
+
+export function isNull(out: Vec<Cell>, row: i64, col: i64): Result<bool, i64> {
+    const i = offset(out, row, col)?;
+    switch (out[i]) {
+        case Cell.Null: return ok(true);
+        case Cell.Integer(_): return ok(false);
+        case Cell.Text(_): return ok(false);
+        case Cell.Width(_): return err(-3);
     }
 }

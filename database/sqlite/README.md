@@ -1,6 +1,6 @@
 # SQLite for Luma
 
-Read a single integer or commit a batch of parameterized statements in one transaction. The wrapper is written in Luma and calls the system SQLite library through its C API. It runs on Linux x86-64 with the full Luma compiler, version 0.10.7 or later.
+Read typed rows, query a single integer or commit a batch of parameterized statements in one transaction. The wrapper is written in Luma and calls the system SQLite library through its C API. It runs on Linux x86-64 with the full Luma compiler, version 0.10.7 or later.
 
 ## Installation
 
@@ -10,7 +10,7 @@ Install a C linker and SQLite development files. On Ubuntu, the packages are `bu
 luma install sqlite
 ```
 
-To select this exact release, use `luma install sqlite@0.2.0`. Commit `luma.toml` and `luma.lock` so teammates can restore it with `luma install --locked`.
+To select this exact release, use `luma install sqlite@0.3.0`. Commit `luma.toml` and `luma.lock` so teammates can restore it with `luma install --locked`.
 
 With Luma 0.10.8, take the full commit ID for your release from the [catalog](../../catalog/sqlite.toml) and use `luma install --git https://github.com/luma-lang/library.git --rev COMMIT --subdir database/sqlite`.
 
@@ -77,6 +77,37 @@ Statements returning rows, including `RETURNING`, are unsupported.
 The wrapper reserves transaction control, savepoints, `PRAGMA`,
 `ATTACH` and `DETACH`. Use a database and SQL that you trust.
 
+## Read typed rows
+
+Build a batch with one read-only statement and its parameters. Pass a row
+limit and a reusable result vector. Row and column indices start at zero.
+
+```ts
+import * as sql from "sqlite";
+
+function names(path: str): Result<i64, i64> {
+    let q = sql.batch();
+    sql.statement(q, "SELECT name, score FROM players WHERE score >= ?1 ORDER BY score DESC LIMIT 10");
+    sql.bindInt(q, 1000);
+    let results = sql.rows();
+    const count = sql.queryRows(path, q, 10, results)?;
+    for (const i of 0..count) {
+        const name = sql.textAt(results, i, 0)?;
+        const score = sql.intAt(results, i, 1)?;
+        println(name + " " + score.toString());
+    }
+    return ok(count);
+}
+```
+
+Use `isNull(results, row, column)` before reading a nullable column.
+The wrapper copies text before advancing the SQLite cursor. An empty
+result returns `ok(0)`. Each call clears the previous rows and leaves
+no partial rows after an error. Use SQL `LIMIT` to choose a page size.
+Exceeding the caller's limit, 100,000 cells or 4 MiB of text fails the query.
+The wrapper supports SQLite INTEGER, TEXT without embedded NULs and NULL.
+Use trusted SQL and bind external values just as you would for writes.
+
 ## Errors
 
 `queryInt(path: str, sql: str, value: i64)` returns `Result<i64, i64>`. Positive errors are [SQLite result codes](https://www.sqlite.org/rescode.html). The wrapper also reports the following negative codes.
@@ -85,9 +116,11 @@ The wrapper reserves transaction control, savepoints, `PRAGMA`,
 | --- | --- |
 | `-1` | Expected one SQL statement or a read-only scalar query with one parameter slot |
 | `-2` | The query returned no rows |
-| `-3` | The row did not contain exactly one integer |
+| `-3` | Unexpected SQLite type, embedded NUL or invalid scalar result |
 | `-4` | The query returned more than one row |
 | `-5` | A transaction statement returns columns |
 | `-6` | Empty batch or missing, misplaced or extra parameters |
+| `-7` | Invalid row limit or result too large |
+| `-8` | Missing row or column |
 
 See the [player count application](../../examples/player-count/) for a complete project.

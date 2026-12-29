@@ -52,6 +52,9 @@ def main():
         conn = sqlite3.connect(db)
         try:
             conn.executescript("""
+                CREATE TABLE roster(score INTEGER, name TEXT, optional TEXT);
+                INSERT INTO roster VALUES (0, 'สวัสดี 🌙', NULL), (42, 'O''Neil', 'ok'),
+                                          (7000000000, '', NULL);
                 CREATE TABLE players(score INTEGER);
                 INSERT INTO players VALUES (999), (1000), (1500);
             """)
@@ -98,6 +101,12 @@ def main():
         # The catalog points at the previous release until publication.
         if not args.catalog or version != "0.1.0":
             writes(app, root)
+        if not args.catalog or version == "0.3.0":
+            shutil.copyfile(PACKAGE / "tests/rows.lm", app / "src/main.lm")
+            for flags in ([], ["--release"]):
+                assert luma(app, "run", *flags, "--", db) == "typed rows passed"
+                assert db.read_bytes() == before
+                print("typed rows", flags or "debug", "passed")
 
 
 if __name__ == "__main__":

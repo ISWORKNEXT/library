@@ -1,0 +1,59 @@
+import * as json from "json";
+import * as os from "os";
+
+function expect(value: Result<str, i64>, wanted: str) {
+    switch (value) {
+        case ok(s): assert(s == wanted);
+        case err(_): panic("expected a string");
+    }
+}
+
+function failure(value: Result<str, i64>, wanted: i64) {
+    switch (value) {
+        case ok(_): panic("expected an error");
+        case err(code): assert(code == wanted);
+    }
+}
+
+function main() {
+    if (os.argc() > 1) {
+        const input = os.argStr(1);
+        if (os.argStr(2) == "quote") { print(json.quote(input)); return; }
+        if (os.argStr(2) == "decode") {
+            switch (json.asString(input)) {
+                case ok(text): print(text);
+                case err(_): os.exit(2);
+            }
+            return;
+        }
+        println(json.valid(input));
+        return;
+    }
+    const doc = " { \"outer\": [null,true,{\"a\":1}], \"n\": -7000000001, \"\\u0061\": \"text\" } ";
+    assert(json.valid(doc));
+    expect(json.get(doc, "outer"), "[null,true,{\"a\":1}]");
+    expect(json.get(doc, "a"), "\"text\"");
+    expect(json.at("[ true, null, {\"k\":2} ]", 2), "{\"k\":2}");
+    expect(json.at("[null]", 0), "null");
+    failure(json.get(doc, "none"), -2);
+    failure(json.get("{\"x\":1,\"\\u0078\":2}", "x"), -3);
+    failure(json.get("{\"x\":1} !", "x"), -1);
+    failure(json.at("[]", 0), -2);
+    failure(json.at("[1]", -1), -2);
+    failure(json.asString("\"\\u0000\""), -1);
+    expect(json.asString(json.quote("สวัสดี 🌙\t\\\"\n")), "สวัสดี 🌙\t\\\"\n");
+    expect(json.asString("\"\\u0e44\\u0e17\\u0e22 \\ud83c\\udf19\""), "ไทย 🌙");
+    switch (json.asInt(" -7000000001 ")) {
+        case ok(n): assert(n == -7000000001);
+        case err(_): panic("integer");
+    }
+    switch (json.asInt("9223372036854775808")) {
+        case ok(_): panic("overflow");
+        case err(_): {}
+    }
+    switch (json.asBool(" false ")) {
+        case ok(v): assert(!v);
+        case err(_): panic("boolean");
+    }
+    println("json passed");
+}
