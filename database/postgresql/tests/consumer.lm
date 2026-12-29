@@ -1,0 +1,114 @@
+import * as pg from "postgresql";
+
+function expect(result: Result<i64, i64>, code: i64) {
+    switch (result) {
+        case ok(n): panic(`Expected error, got ${n}`);
+        case err(actual): {
+            if (actual != code) { panic(`Expected ${code}, got ${actual}`); }
+        }
+    }
+}
+
+function exercise(): Result<i64, i64> {
+    let q = pg.batch();
+    let rows = pg.rows();
+    const sample = "O'Neil 🌙 สวัสดี; this is a value";
+    pg.statement(q, "CREATE TEMPORARY TABLE discard_me(value text)");
+    pg.statement(q, "CREATE TABLE messages(id bigint PRIMARY KEY, body text, note varchar(8))");
+    pg.statement(q, "INSERT INTO messages VALUES ($1, $2, $3), ($4, $5, $6)");
+    pg.bindInt(q, -5000000000);
+    pg.bindText(q, sample);
+    pg.bindNull(q);
+    pg.bindInt(q, 9223372036854775807);
+    pg.bindText(q, "");
+    pg.bindText(q, "ready");
+    const committed = pg.transaction("", q)?;
+    assert(committed == 3);
+    q.clear();
+    pg.statement(q, "SELECT id, body, note, 1::smallint, 2::integer FROM messages WHERE id >= $1 ORDER BY id");
+    pg.bindInt(q, -5000000000);
+    const count = pg.queryRows("", q, 2, rows)?;
+    assert(count == 2);
+    const first = pg.intAt(rows, 0, 0)?;
+    const second = pg.intAt(rows, 1, 0)?;
+    const small = pg.intAt(rows, 1, 3)?;
+    const medium = pg.intAt(rows, 1, 4)?;
+    assert(first == -5000000000 && second == 9223372036854775807);
+    assert(small == 1 && medium == 2);
+    const body = pg.textAt(rows, 0, 1)?;
+    const empty = pg.textAt(rows, 1, 1)?;
+    const note = pg.textAt(rows, 1, 2)?;
+    const missing = pg.isNull(rows, 0, 2)?;
+    assert(missing && note == "ready" && body == sample && empty == "");
+    expect(pg.intAt(rows, 0, 1), -3);
+    expect(pg.intAt(rows, 0, 2), -3);
+    expect(pg.intAt(rows, -1, 0), -8);
+    expect(pg.intAt(rows, 9223372036854775807, 0), -8);
+    expect(pg.intAt(rows, 0, 5), -8);
+    expect(pg.queryRows("", q, 1, rows), -7);
+    assert(rows.isEmpty() && body == sample);
+    expect(pg.queryRows("invalid_pg_option=bad", q, 2, rows), -1);
+    q.clear();
+    pg.statement(q, "SELECT $1::bigint");
+    pg.bindInt(q, i64.MIN);
+    const single = pg.queryRows("", q, 1, rows)?;
+    const minimum = pg.intAt(rows, 0, 0)?;
+    assert(single == 1 && minimum == i64.MIN);
+    q.clear();
+    pg.statement(q, "SELECT 10 / i FROM generate_series(1, 0, -1) AS g(i)");
+    expect(pg.queryRows("", q, 3, rows), -4);
+    assert(rows.isEmpty());
+    q.clear();
+    pg.statement(q, "DELETE FROM messages RETURNING id");
+    expect(pg.transaction("", q), -4);
+    q.clear();
+    expect(pg.transaction("", q), -6);
+    expect(pg.queryRows("", q, 2, rows), -6);
+    pg.bindText(q, "bad");
+    expect(pg.transaction("", q), -6);
+    q.clear();
+    pg.statement(q, "DELETE FROM messages");
+    pg.statement(q, "/* comment */ COMMIT");
+    expect(pg.transaction("", q), -2);
+    q.clear();
+    pg.statement(q, "DELETE FROM messages; COMMIT");
+    expect(pg.transaction("", q), -4);
+    q.clear();
+    pg.statement(q, "ALTER TABLE messages ADD COLUMN unwanted int");
+    pg.statement(q, "INSERT INTO messages(id) VALUES ($1)");
+    pg.bindInt(q, -5000000000);
+    for (const i of 0..40) { expect(pg.transaction("", q), -4); }
+    q.clear();
+    pg.statement(q, "SELECT id FROM messages ORDER BY id");
+    for (const i of 0..40) { expect(pg.queryRows("", q, 1, rows), -7); }
+    q.clear();
+    pg.statement(q, "SELECT 1 WHERE FALSE");
+    const none = pg.queryRows("", q, 1, rows)?;
+    assert(none == 0);
+    expect(pg.queryRows("", q, 0, rows), -7);
+    pg.statement(q, "SELECT 2");
+    expect(pg.queryRows("", q, 2, rows), -6);
+    q.clear();
+    pg.statement(q, "DELETE FROM messages");
+    expect(pg.queryRows("", q, 2, rows), -2);
+    q.clear();
+    pg.statement(q, "SELECT 1.5::numeric");
+    expect(pg.queryRows("", q, 1, rows), -3);
+    q.clear();
+    pg.statement(q, "SELECT repeat('x',4194305)");
+    expect(pg.queryRows("", q, 1, rows), -7);
+    q.clear();
+    pg.statement(q, "SELECT $1::int");
+    expect(pg.queryRows("", q, 1, rows), -4);
+    for (const i of 0..65) { pg.bindNull(q); }
+    expect(pg.queryRows("", q, 1, rows), -6);
+    assert(rows.isEmpty());
+    return ok(0);
+}
+
+function main() {
+    switch (exercise()) {
+        case ok(_): println("PostgreSQL checks passed");
+        case err(code): panic(`Unexpected PostgreSQL error ${code}`);
+    }
+}
