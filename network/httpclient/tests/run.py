@@ -13,6 +13,7 @@ import time
 
 PACKAGE = Path(__file__).resolve().parents[1]
 PAYLOAD = bytes(range(256)) * 32
+MODES = (("debug", []), ("release", ["--release"]))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -24,6 +25,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/stall":
             time.sleep(3)
+            return
+        if self.path == "/trickle":
+            self.send_response(200)
+            self.send_header("Content-Length", "60")
+            self.end_headers()
+            try:
+                for _ in range(60):
+                    self.wfile.write(b"x")
+                    time.sleep(0.05)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The client should have hit its total deadline.
             return
         if self.path in ("/chunked", "/oversize"):
             self.send_response(200)
@@ -91,7 +103,7 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
     with serve() as plain, serve(tls) as secure:
-        for mode, flags in (("debug", []), ("release", ["--release"])):
+        for mode, flags in MODES:
             subprocess.run(["luma", "build", *flags], cwd=root, check=True)
             binary = root / "build" / mode / "fetch"
             body = f"{len(PAYLOAD)} {sum(PAYLOAD)}"
@@ -107,3 +119,25 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
             check(binary, secure + "/", "certificate")
             check(binary, secure + "/", "200 8192", cert)
             print("PASS", mode, "HTTP and TLS, limits, timeout, cancellation and status handling")
+
+        # The published 0.1.0 catalog package has no getWithin.
+        if "--catalog" not in sys.argv:
+            shutil.copy(PACKAGE / "tests/deadline.lm", root / "src/main.lm")
+            for mode, flags in MODES:
+                subprocess.run(["luma", "build", *flags], cwd=root, check=True)
+                binary = root / "build" / mode / "fetch"
+                for ms in ("-1", "0", "3600001", "9223372036854775807"):
+                    check(binary, plain + "/", "invalid", ms, "2")
+                for seconds in ("0", "3601"):
+                    check(binary, plain + "/", "invalid", "5000", seconds)
+                check(binary, plain + "/large", "too_large", "5000", "2")
+                check(binary, secure + "/", "certificate", "5000", "2")
+                start = time.monotonic()
+                check(binary, plain + "/", "200 8192", "3600000", "2")
+                assert time.monotonic() - start < 1.5, "timer delayed a fast response"
+                for path in ("/stall", "/trickle"):
+                    start = time.monotonic()
+                    check(binary, plain + path, "timeout", "250", "2")
+                    elapsed = time.monotonic() - start
+                    assert 0.20 <= elapsed < 1.5, (path, elapsed)
+                print("PASS", mode, "total deadline on stalled headers and a trickling body")

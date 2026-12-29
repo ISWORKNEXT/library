@@ -1,0 +1,26 @@
+import * as http from "httpclient";
+import * as os from "os";
+
+function number(index: i64): i64 {
+    switch (i64.parse(os.argStr(index))) {
+        case ok(n): return n;
+        case err(_): assert(false);
+    }
+    return 0;
+}
+
+function main() {
+    let body = Vec<u8>.new();
+    body.push(42);
+    const policy = http.limits(number(3), 8192);
+    switch (http.getWithin(os.argStr(1), policy, number(2), body)) {
+        case ok(status): {
+            println(status);
+            println(body.len());
+        }
+        case err(e): {
+            assert(body.isEmpty());
+            println(http.errorName(e));
+        }
+    }
+}
