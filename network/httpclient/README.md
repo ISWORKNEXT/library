@@ -7,9 +7,9 @@ libsoup 3 and a GIO TLS backend. On Ubuntu install `build-essential`,
 
 ## Read a response
 
-For 0.2.0, put this checkout next to your project and run
-`luma install --path ../library/network/httpclient` from the project.
-The catalog release `luma install httpclient@0.1.0` has `get` and `getWith`.
+Run `luma install httpclient@0.2.0` in your project. To work on a
+sibling checkout of the library, use
+`luma install --path ../library/network/httpclient`.
 
 Add these native libraries to `luma.toml`.
 
@@ -91,4 +91,4 @@ uses loopback servers and generates a temporary certificate. It exercises
 debug and release builds without changing the system trust store.
 The [deadline tests](tests/deadline.lm) include a server that never replies
 during the deadline and one that sends a byte every 50 milliseconds.
-Use `--catalog` to run the existing 0.1.0 checks separately.
+Use `--catalog` to test the published package and locked offline install.
