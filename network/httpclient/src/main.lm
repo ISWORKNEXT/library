@@ -1,0 +1,150 @@
+extern "C" function soup_session_new(): ptr;
+extern "C" function soup_session_set_timeout(session: ptr, seconds: u32);
+extern "C" function soup_session_set_proxy_resolver(session: ptr, resolver: ptr);
+extern "C" function soup_session_set_tls_database(session: ptr, db: ptr);
+extern "C" function soup_message_new(method: str, url: str): ptr;
+extern "C" function soup_message_set_flags(message: ptr, flags: i32);
+extern "C" function soup_content_decoder_get_type(): u64;
+extern "C" function soup_message_disable_feature(message: ptr, feature: u64);
+extern "C" function soup_session_send(session: ptr, message: ptr, cancel: ptr, error: ptr): ptr;
+extern "C" function soup_message_get_status(message: ptr): u32;
+extern "C" function soup_message_get_response_headers(message: ptr): ptr;
+extern "C" function soup_message_headers_get_one(headers: ptr, name: str): ptr;
+extern "C" function soup_message_headers_get_content_length(headers: ptr): i64;
+extern "C" function g_input_stream_read(stream: ptr, buf: ptr, count: i64, cancel: ptr, error: ptr): i64;
+extern "C" function g_tls_file_database_new(path: str, error: ptr): ptr;
+extern "C" function g_io_error_quark(): u32;
+extern "C" function g_tls_error_quark(): u32;
+extern "C" function g_error_matches(error: ptr, domain: u32, code: i32): i32;
+extern "C" function g_error_free(error: ptr);
+extern "C" function g_object_unref(obj: ptr);
+extern "C" function g_cancellable_new(): ptr;
+extern "C" function g_cancellable_cancel(token: ptr);
+
+enum HttpError {
+    Invalid,
+    Cancelled,
+    Timeout,
+    Certificate,
+    Transport,
+    TooLarge,
+    Truncated,
+}
+
+export function errorName(problem: HttpError): str {
+    switch (problem) {
+        case HttpError.Invalid: return "invalid";
+        case HttpError.Cancelled: return "cancelled";
+        case HttpError.Timeout: return "timeout";
+        case HttpError.Certificate: return "certificate";
+        case HttpError.Transport: return "transport";
+        case HttpError.TooLarge: return "too_large";
+        case HttpError.Truncated: return "truncated";
+    }
+    return "transport";
+}
+
+export unsafe function newToken(): ptr { return g_cancellable_new(); }
+export unsafe function cancel(token: ptr) {
+    if (token != 0) { g_cancellable_cancel(token); }
+}
+export unsafe function freeToken(token: ptr) {
+    if (token != 0) { g_object_unref(token); }
+}
+
+unsafe function failure(error: ptr): Result<i64, HttpError> {
+    if (error == 0) { return err(HttpError.Transport); }
+    // G_IO_ERROR_CANCELLED, G_IO_ERROR_TIMED_OUT, G_TLS_ERROR_BAD_CERTIFICATE.
+    const cancelled = g_error_matches(error, g_io_error_quark(), 19);
+    const timeout = g_error_matches(error, g_io_error_quark(), 24);
+    const badCert = g_error_matches(error, g_tls_error_quark(), 2);
+    g_error_free(error);
+    if (cancelled != 0) { return err(HttpError.Cancelled); }
+    if (timeout != 0) { return err(HttpError.Timeout); }
+    if (badCert != 0) { return err(HttpError.Certificate); }
+    return err(HttpError.Transport);
+}
+
+unsafe function readBody(stream: ptr, message: ptr, token: ptr, limit: i64, mut out: Vec<u8>): Result<i64, HttpError> {
+    const status = soup_message_get_status(message) as i64;
+    const headers = soup_message_get_response_headers(message);
+    let expected: i64 = -1;
+    if (status != 304 && status != 204 && soup_message_headers_get_one(headers, "Content-Length") != 0) {
+        expected = soup_message_headers_get_content_length(headers);
+        if (expected > limit) { return err(HttpError.TooLarge); }
+    }
+    let block: u8[4096] = [0; 4096];
+    let error: ptr = 0;
+    while (true) {
+        const n = g_input_stream_read(stream, addrOf(block[0]), 4096, token, addrOf(error));
+        if (n < 0) { return failure(error); }
+        if (n == 0) { break; }
+        if (n > limit - out.len()) { return err(HttpError.TooLarge); }
+        for (const i of 0..n) { out.push(block[i]); }
+    }
+    if (expected >= 0 && expected != out.len()) { return err(HttpError.Truncated); }
+    return ok(status);
+}
+
+unsafe function send(session: ptr, message: ptr, token: ptr, limit: i64, mut out: Vec<u8>): Result<i64, HttpError> {
+    let error: ptr = 0;
+    const stream = soup_session_send(session, message, token, addrOf(error));
+    if (stream == 0) { return failure(error); }
+    const result = readBody(stream, message, token, limit, out);
+    g_object_unref(stream);
+    return result;
+}
+
+struct Limits {
+    seconds: i64,
+    bytes: i64,
+}
+
+export function limits(seconds: i64, bytes: i64): Limits {
+    return Limits { seconds: seconds, bytes: bytes };
+}
+
+// The token is borrowed. Keep it alive until the call returns.
+export unsafe function getWith(url: str, policy: Limits, ca: str, token: ptr, mut out: Vec<u8>): Result<i64, HttpError> {
+    out.clear();
+    const limit = policy.bytes;
+    if (limit < 0 || limit > 16777216 || policy.seconds < 1 || policy.seconds > 3600) { return err(HttpError.Invalid); }
+    if (!url.startsWith("https://") && !url.startsWith("http://")) { return err(HttpError.Invalid); }
+    if (ca != "" && !ca.startsWith("/")) { return err(HttpError.Invalid); }
+    const message = soup_message_new("GET", url);
+    if (message == 0) { return err(HttpError.Invalid); }
+    soup_message_set_flags(message, 2);
+    soup_message_disable_feature(message, soup_content_decoder_get_type());
+    const session = soup_session_new();
+    if (session == 0) {
+        g_object_unref(message);
+        return err(HttpError.Transport);
+    }
+    soup_session_set_timeout(session, policy.seconds as u32);
+    soup_session_set_proxy_resolver(session, 0);
+    if (ca != "") {
+        const db = g_tls_file_database_new(ca, 0);
+        if (db == 0) {
+            g_object_unref(session);
+            g_object_unref(message);
+            return err(HttpError.Certificate);
+        }
+        soup_session_set_tls_database(session, db);
+        g_object_unref(db);
+    }
+    const result = send(session, message, token, limit, out);
+    g_object_unref(message);
+    g_object_unref(session);
+    switch (result) {
+        case ok(status): return ok(status);
+        case err(e): {
+            out.clear();
+            return err(e);
+        }
+    }
+    return err(HttpError.Transport);
+}
+
+export function get(url: str, seconds: i64, limit: i64, mut out: Vec<u8>): Result<i64, HttpError> {
+    unsafe { return getWith(url, limits(seconds, limit), "", 0, out); }
+}
