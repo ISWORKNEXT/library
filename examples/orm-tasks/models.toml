@@ -1,0 +1,8 @@
+[Task]
+table = "luma_tasks"
+key = "id"
+
+[Task.fields]
+id = { type = "i64", column = "task_id" }
+title = { type = "str" }
+priority = { type = "i64", column = "rank" }

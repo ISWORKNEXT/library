@@ -1,0 +1,11 @@
+[package]
+name = "orm"
+version = "0.1.0"
+edition = "2026"
+luma_version = "0.10.11"
+
+[lib]
+entry = "src/main.lm"
+
+[dependencies]
+postgresql = { git = "https://github.com/luma-lang/library.git", rev = "20b55d41ecf92d57ef26ba5214c722487b773cfd", subdir = "database/postgresql" }

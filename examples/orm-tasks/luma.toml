@@ -1,0 +1,11 @@
+[package]
+name = "orm_tasks"
+version = "0.1.0"
+edition = "2026"
+luma_version = "0.10.11"
+
+[dependencies.native]
+libs = ["pq"]
+
+[dependencies]
+orm = { path = "../../database/orm" }
