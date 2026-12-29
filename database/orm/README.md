@@ -17,7 +17,15 @@ Use the full Luma compiler 0.10.11 or later on Linux x86-64 with Git,
 a C linker and the libpq development files. Python 3.11 or newer is
 needed only to regenerate modules or run the integration tests.
 
-From a Luma project beside a checkout named `library`, run
+Install the package in a Luma project, then verify that the lockfile
+and cached dependencies are enough to install it offline.
+
+```sh
+luma install orm@0.1.0
+luma install --locked --offline
+```
+
+To work on the package from a sibling checkout named `library`, use
 
 ```sh
 luma install --path ../library/database/orm
