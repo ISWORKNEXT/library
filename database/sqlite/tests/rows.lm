@@ -1,0 +1,74 @@
+import * as sql from "sqlite";
+import * as os from "os";
+
+function expect(r: Result<i64, i64>, code: i64) {
+    switch (r) {
+        case ok(_): panic("expected query error");
+        case err(e): assert(e == code);
+    }
+}
+
+function read(path: str): Result<i64, i64> {
+    let q = sql.batch();
+    let table = sql.rows();
+    sql.statement(q, "SELECT score, name, optional FROM roster WHERE score > ? AND name <> ? ORDER BY score");
+    sql.bindInt(q, -1);
+    sql.bindText(q, "nobody");
+    const n = sql.queryRows(path, q, 3, table)?;
+    assert(n == 3);
+    const first = sql.textAt(table, 0, 1)?;
+    const second = sql.textAt(table, 1, 1)?;
+    const third = sql.textAt(table, 2, 1)?;
+    assert(first == "สวัสดี 🌙" && second == "O'Neil" && third == "");
+    const score = sql.intAt(table, 2, 0)?;
+    assert(score == 7000000000);
+    const missing = sql.isNull(table, 0, 2)?;
+    const present = sql.isNull(table, 2, 1)?;
+    assert(missing && !present);
+    expect(sql.intAt(table, 0, 1), -3);
+    expect(sql.intAt(table, 0, 2), -3);
+    expect(sql.intAt(table, 0, 3), -8);
+    expect(sql.intAt(table, -1, 0), -8);
+    expect(sql.intAt(table, 9223372036854775807, 0), -8);
+    for (const i of 0..80) {
+        expect(sql.queryRows(path, q, 2, table), -7);
+        assert(table.isEmpty());
+    }
+    assert(first == "สวัสดี 🌙" && second == "O'Neil");
+    q.clear();
+    sql.statement(q, "SELECT 1 WHERE 0");
+    const empty = sql.queryRows(path, q, 1, table)?;
+    assert(empty == 0);
+    expect(sql.intAt(table, 0, 0), -8);
+    sql.bindNull(q);
+    expect(sql.queryRows(path, q, 1, table), -6);
+    q.clear();
+    sql.statement(q, "SELECT ?");
+    expect(sql.queryRows(path, q, 1, table), -6);
+    sql.bindNull(q);
+    const one = sql.queryRows(path, q, 1, table)?;
+    assert(one == 1);
+    q.clear();
+    sql.statement(q, "DELETE FROM roster");
+    expect(sql.queryRows(path, q, 1, table), -1);
+    q.clear();
+    sql.statement(q, "SELECT 123.5");
+    expect(sql.queryRows(path, q, 1, table), -3);
+    q.clear();
+    sql.statement(q, "SELECT X'01'");
+    expect(sql.queryRows(path, q, 1, table), -3);
+    q.clear();
+    sql.statement(q, "SELECT 'x' || char(0) || 'y'");
+    expect(sql.queryRows(path, q, 1, table), -3);
+    q.clear();
+    sql.statement(q, "SELECT printf('%4194305s', 'a')");
+    expect(sql.queryRows(path, q, 1, table), -7);
+    return ok(0);
+}
+
+function main() {
+    switch (read(os.argStr(1))) {
+        case ok(_): println("typed rows passed");
+        case err(e): panic(e.toString());
+    }
+}

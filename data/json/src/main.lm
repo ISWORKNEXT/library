@@ -1,0 +1,255 @@
+// Offsets are byte positions. A scanner returns the first byte after a value
+// or -1 on failure. Only a requested value needs its own substring.
+function spaces(s: str, start: i64, end: i64): i64 {
+    let i = start;
+    while (i < end) {
+        const c = s[i];
+        if (c != 32 && c != 9 && c != 10 && c != 13) { break; }
+        i += 1;
+    }
+    return i;
+}
+
+function hex4(s: str, start: i64, end: i64): i64 {
+    if (end - start < 4) { return -1; }
+    let code = 0;
+    for (const i of start..(start + 4)) {
+        const c = s[i] as i64;
+        code *= 16;
+        if (c >= 48 && c <= 57) { code += c - 48; }
+        else if (c >= 65 && c <= 70) { code += c - 55; }
+        else if (c >= 97 && c <= 102) { code += c - 87; }
+        else { return -1; }
+    }
+    return code;
+}
+
+// start points just past a backslash. Decode a surrogate pair together.
+function escapeCode(s: str, start: i64, end: i64): i64 {
+    if (start >= end) { return -1; }
+    const c = s[start] as i64;
+    if (c == 34 || c == 47 || c == 92) { return c; }
+    if (c == 98) { return 8; }
+    if (c == 102) { return 12; }
+    if (c == 110) { return 10; }
+    if (c == 114) { return 13; }
+    if (c == 116) { return 9; }
+    if (c != 117) { return -1; }
+    const first = hex4(s, start + 1, end);
+    if (first < 55296 || first > 57343) { return first; }
+    if (first >= 56320 || end - start < 11) { return -1; }
+    if (s[start + 5] != 92 || s[start + 6] != 117) { return -1; }
+    const second = hex4(s, start + 7, end);
+    if (second < 56320 || second > 57343) { return -1; }
+    return 65536 + (first - 55296) * 1024 + (second - 56320);
+}
+
+function utf8End(s: str, i: i64, end: i64): i64 {
+    const lead = s[i];
+    if (lead < 194 || lead > 244) { return -1; }
+    let width = 2;
+    if (lead >= 240) { width = 4; }
+    else if (lead >= 224) { width = 3; }
+    if (end - i < width) { return -1; }
+    const next = s[i + 1];
+    if ((lead == 224 && next < 160) || (lead == 237 && next >= 160)) { return -1; }
+    if ((lead == 240 && next < 144) || (lead == 244 && next >= 144)) { return -1; }
+    for (const j of 1..width) {
+        if (s[i + j] < 128 || s[i + j] > 191) { return -1; }
+    }
+    return i + width;
+}
+
+function stringEnd(s: str, start: i64, end: i64): i64 {
+    if (start >= end || s[start] != 34) { return -1; }
+    let i = start + 1;
+    while (i < end) {
+        const c = s[i];
+        if (c == 34) { return i + 1; }
+        if (c < 32) { return -1; }
+        if (c == 92) {
+            const code = escapeCode(s, i + 1, end);
+            // Luma strings are NUL-terminated.
+            if (code <= 0) { return -1; }
+            if (code > 65535) { i += 12; }
+            else if (s[i + 1] == 117) { i += 6; }
+            else { i += 2; }
+        } else if (c >= 128) {
+            i = utf8End(s, i, end);
+            if (i < 0) { return -1; }
+        } else { i += 1; }
+    }
+    return -1;
+}
+
+function digits(s: str, start: i64, end: i64): i64 {
+    let i = start;
+    while (i < end && s[i] >= 48 && s[i] <= 57) { i += 1; }
+    if (i == start) { return -1; }
+    return i;
+}
+
+function numberEnd(s: str, start: i64, end: i64): i64 {
+    let i = start;
+    if (s[i] == 45) { i += 1; }
+    if (i == end) { return -1; }
+    if (s[i] == 48) { i += 1; }
+    else { i = digits(s, i, end); }
+    if (i < 0) { return -1; }
+    if (i < end && s[i] == 46) {
+        i = digits(s, i + 1, end);
+        if (i < 0) { return -1; }
+    }
+    if (i < end && (s[i] == 69 || s[i] == 101)) {
+        i += 1;
+        if (i < end && (s[i] == 43 || s[i] == 45)) { i += 1; }
+        i = digits(s, i, end);
+    }
+    return i;
+}
+
+function valueEnd(s: str, start: i64, end: i64, depth: i64): i64 {
+    if (start >= end) { return -1; }
+    const c = s[start];
+    if (c == 34) { return stringEnd(s, start, end); }
+    if (c == 110 && end - start >= 4 && s.slice(start, start + 4) == "null") { return start + 4; }
+    if (c == 116 && end - start >= 4 && s.slice(start, start + 4) == "true") { return start + 4; }
+    if (c == 102 && end - start >= 5 && s.slice(start, start + 5) == "false") { return start + 5; }
+    if (c != 123 && c != 91) { return numberEnd(s, start, end); }
+    if (depth >= 64) { return -1; }
+    let close = 93;
+    if (c == 123) { close = 125; }
+    let i = spaces(s, start + 1, end);
+    if (i < end && s[i] == close) { return i + 1; }
+    while (i < end) {
+        if (c == 123) {
+            i = stringEnd(s, i, end);
+            if (i < 0) { return -1; }
+            i = spaces(s, i, end);
+            if (i == end || s[i] != 58) { return -1; }
+            i = spaces(s, i + 1, end);
+        }
+        i = valueEnd(s, i, end, depth + 1);
+        if (i < 0) { return -1; }
+        i = spaces(s, i, end);
+        if (i == end) { return -1; }
+        if (s[i] == close) { return i + 1; }
+        if (s[i] != 44) { return -1; }
+        i = spaces(s, i + 1, end);
+    }
+    return -1;
+}
+
+export function valid(s: str): bool {
+    const n = s.len();
+    const end = valueEnd(s, spaces(s, 0, n), n, 0);
+    return end >= 0 && spaces(s, end, n) == n;
+}
+
+export function quote(text: str): str {
+    const hex = "0123456789abcdef";
+    let out = StringBuilder.new();
+    out.appendByte(34);
+    for (const i of 0..text.len()) {
+        const c = text[i];
+        if (c < 32) {
+            out.append("\\u00");
+            out.appendByte(hex[(c as i64) / 16]);
+            out.appendByte(hex[(c as i64) % 16]);
+        } else {
+            if (c == 34 || c == 92) { out.appendByte(92); }
+            out.appendByte(c);
+        }
+    }
+    out.appendByte(34);
+    return out.toString();
+}
+
+function decode(s: str, start: i64, end: i64): str {
+    let out = StringBuilder.new();
+    let i = start + 1;
+    while (i < end - 1) {
+        if (s[i] != 92) {
+            out.appendByte(s[i]);
+            i += 1;
+            continue;
+        }
+        const cp = escapeCode(s, i + 1, end);
+        if (cp > 65535) { i += 12; }
+        else if (s[i + 1] == 117) { i += 6; }
+        else { i += 2; }
+        if (cp < 128) { out.appendByte(cp as u8); }
+        else {
+            if (cp >= 65536) {
+                out.appendByte((240 + cp / 262144) as u8);
+                out.appendByte((128 + (cp / 4096) % 64) as u8);
+            } else if (cp >= 2048) { out.appendByte((224 + cp / 4096) as u8); }
+            if (cp >= 2048) { out.appendByte((128 + (cp / 64) % 64) as u8); }
+            else { out.appendByte((192 + cp / 64) as u8); }
+            out.appendByte((128 + cp % 64) as u8);
+        }
+    }
+    return out.toString();
+}
+
+export function asString(s: str): Result<str, i64> {
+    const n = s.len();
+    const start = spaces(s, 0, n);
+    const end = stringEnd(s, start, n);
+    if (end < 0 || spaces(s, end, n) != n) { return err(-1); }
+    return ok(decode(s, start, end));
+}
+
+// A selected raw token can be passed straight to another accessor.
+function selectValue(s: str, name: str, index: i64): Result<str, i64> {
+    if (!valid(s)) { return err(-1); }
+    const n = s.len();
+    let i = spaces(s, 0, n);
+    const member = index < 0;
+    if ((member && s[i] != 123) || (!member && s[i] != 91)) { return err(-1); }
+    i = spaces(s, i + 1, n);
+    let seen = 0;
+    let result = "";
+    while (s[i] != 93 && s[i] != 125) {
+        let match = seen == index;
+        if (member) {
+            const end = stringEnd(s, i, n);
+            match = decode(s, i, end) == name;
+            i = spaces(s, spaces(s, end, n) + 1, n);
+        }
+        const next = valueEnd(s, i, n, 1);
+        if (match) {
+            if (result != "") { return err(-3); }
+            result = s.slice(i, next);
+        }
+        seen += 1;
+        i = spaces(s, next, n);
+        if (s[i] == 44) { i = spaces(s, i + 1, n); }
+    }
+    if (result == "") { return err(-2); }
+    return ok(result);
+}
+
+export function get(s: str, key: str): Result<str, i64> {
+    return selectValue(s, key, -1);
+}
+
+export function at(s: str, index: i64): Result<str, i64> {
+    if (index < 0) { return err(-2); }
+    return selectValue(s, "", index);
+}
+
+export function asInt(s: str): Result<i64, i64> {
+    if (!valid(s)) { return err(-1); }
+    switch (i64.parse(s.trim())) {
+        case ok(n): return ok(n);
+        case err(_): return err(-1);
+    }
+}
+
+export function asBool(s: str): Result<bool, i64> {
+    if (!valid(s)) { return err(-1); }
+    if (s.trim() == "true") { return ok(true); }
+    if (s.trim() == "false") { return ok(false); }
+    return err(-1);
+}

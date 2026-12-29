@@ -21,6 +21,8 @@ jobs:
             sha256: 66948f8057b2d957262d07c4cea7a6121bd70871ab7cf9f6503daf0885075e22
           - version: '0.10.10'
             sha256: c53f5bded70bb01c76a8d1971a0384313432e121506771ae09d38e6c0714db1d
+          - version: '0.10.11'
+            sha256: f1f83a9f608c976f277959d4ce7e2d1e3d0a0afda24f54477280b58a8f50b9b4
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,18 +40,24 @@ jobs:
           SHA256: ${{ matrix.sha256 }}
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL --retry 3 https://github.com/luma-lang/luma/releases/download/v${VERSION}/luma-linux-x86_64 -o luma
+          curl -fsSL --retry 3 "https://github.com/luma-lang/luma/releases/download/v${VERSION}/luma-linux-x86_64" -o luma
           echo "$SHA256  luma" | sha256sum -c
           chmod +x luma
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Check formatting and run SQLite integration tests
         run: |
           luma -V
-          luma fmt --check database/sqlite/src/main.lm database/sqlite/tests/query.lm database/sqlite/tests/write.lm examples/player-count/src/main.lm
+          luma fmt --check database/sqlite/src/main.lm database/sqlite/tests/query.lm database/sqlite/tests/write.lm database/sqlite/tests/rows.lm examples/player-count/src/main.lm
           python3 database/sqlite/tests/run.py
 
+      - name: Compare JSON strings and values with Python
+        if: matrix.version == '0.10.11'
+        run: |
+          luma fmt --check data/json/src/main.lm data/json/tests/consumer.lm
+          python3 data/json/tests/run.py
+
       - name: Check WebSocket loopback and TLS
-        if: matrix.version == '0.10.10'
+        if: matrix.version == '0.10.10' || matrix.version == '0.10.11'
         run: |
           sudo apt-get install -y libsoup-3.0-dev glib-networking python3-websockets openssl
           luma fmt --check network/websocket/src/main.lm network/websocket/tests/echo.lm
@@ -60,7 +68,7 @@ jobs:
         run: python3 database/sqlite/tests/run.py --git
 
       - name: Test the proposed catalog by name and version
-        if: matrix.version == '0.10.9' || matrix.version == '0.10.10'
+        if: matrix.version != '0.10.7' && matrix.version != '0.10.8'
         run: |
           # Use this checkout as the catalog even on pull requests.
           mirror="$RUNNER_TEMP/library.git"
