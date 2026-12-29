@@ -5,6 +5,7 @@ Each directory with a library manifest is a separate package. Install a release 
 | Package | What it does | Requirements |
 | --- | --- | --- |
 | [sqlite](database/sqlite/) | Reads an integer or commits a batch of statements with bound values | Experimental. Linux x86-64, Luma 0.10.7 or later, a C linker and SQLite 3 |
+| [websocket](network/websocket/) | Opens an asynchronous client or a loopback server in a GLib main loop | Experimental. Linux x86-64, Luma 0.10.10 or later, libsoup 3 and GLib |
 
 ## Try the SQLite example
 
@@ -27,12 +28,12 @@ With Git and the full Luma compiler (0.10.9 or later) on your PATH, run this in 
 luma install sqlite
 ```
 
-This installs the default release. To choose a specific version, run `luma install sqlite@0.1.0`. For a team repository use `luma install --git URL --tag TAG` or `luma install --git URL --branch BRANCH`. Add `--subdir DIR` when the package lives below the repository root.
+This installs the default release. To choose a specific version, run `luma install sqlite@0.2.0`. For a team repository use `luma install --git URL --tag TAG` or `luma install --git URL --branch BRANCH`. Add `--subdir DIR` when the package lives below the repository root.
 
 Luma records the exact Git commit. Repeat the original command to pick up a new release or branch tip. To choose the commit yourself, use `--rev`. This form also works with Luma 0.10.8.
 
 ```sh
-luma install --git https://github.com/luma-lang/library.git --rev 4b167561fbef10313610298bd8af7e87c1a8d232 --subdir database/sqlite
+luma install --git https://github.com/luma-lang/library.git --rev 0d2638d980882664dd64733ca8ceaef738aecb2c --subdir database/sqlite
 ```
 
 Commit `luma.toml` and `luma.lock`. A teammate can run `luma install --locked` to restore the same sources. For an offline check of an existing cache, run `luma install --locked --offline`.

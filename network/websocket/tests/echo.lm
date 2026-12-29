@@ -1,0 +1,90 @@
+import * as ws from "websocket";
+import * as os from "os";
+
+extern "C" function g_tls_file_database_new(path: str, error: ptr): ptr;
+extern "C" function soup_session_set_tls_database(session: ptr, db: ptr);
+extern "C" function g_main_loop_new(context: ptr, running: i32): ptr;
+extern "C" function g_main_loop_run(loop: ptr);
+extern "C" function g_main_loop_quit(loop: ptr);
+extern "C" function g_main_loop_unref(loop: ptr);
+
+export "C" function onClosed(connection: ptr, loop: ptr) {
+    unsafe { ws.release(connection); }
+}
+
+export "C" function echo(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {
+    unsafe {
+        const text = ws.readText(kind, bytes);
+        if (!ws.sendText(connection, text)) { ws.closeSocket(connection); }
+    }
+}
+
+export "C" function accepted(server: ptr, message: ptr, path: str, connection: ptr, loop: ptr) {
+    unsafe {
+        assert(path == "/echo");
+        ws.watch(ws.retain(connection), fnPtr(echo), fnPtr(onClosed), loop);
+    }
+}
+
+export "C" function reply(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {
+    unsafe {
+        const text = ws.readText(kind, bytes);
+        if (text == "") {
+            println("invalid");
+            ws.closeSocket(connection);
+            return;
+        }
+        assert(text == "สวัสดี 🌙");
+        println("echo ok");
+        ws.closeSocket(connection);
+    }
+}
+
+export "C" function done(connection: ptr, loop: ptr) {
+    unsafe {
+        ws.release(connection);
+        g_main_loop_quit(loop);
+    }
+}
+
+export "C" function ready(session: ptr, result: ptr, loop: ptr) {
+    unsafe {
+        const connection = ws.finish(session, result);
+        if (connection == 0) {
+            println("rejected");
+            g_main_loop_quit(loop);
+            return;
+        }
+        ws.watch(connection, fnPtr(reply), fnPtr(done), loop);
+        assert(!ws.sendText(connection, ""));
+        assert(ws.sendText(connection, "สวัสดี 🌙"));
+    }
+}
+
+function main() {
+    unsafe {
+        const loop = g_main_loop_new(0, 0);
+        const client = ws.newSession();
+        assert(client != 0);
+        assert(!ws.connectAsync(client, "file:///tmp", "test", fnPtr(ready), loop));
+        const origin = "http://luma.invalid";
+        let server: ptr = 0;
+        if (os.argStr(1) == "local") {
+            let port = 0;
+            try { port = i64.parse(os.argStr(2))?; } catch (e) { os.exit(2); }
+            server = ws.listenLocal(port, "/echo", origin, fnPtr(accepted), loop);
+            assert(server != 0);
+        }
+        if (os.argc() == 6) {
+            const db = g_tls_file_database_new(os.argStr(5), 0);
+            assert(db != 0);
+            soup_session_set_tls_database(client, db);
+            ws.release(db);
+        }
+        assert(ws.connectAsync(client, os.argStr(3), os.argStr(4), fnPtr(ready), loop));
+        g_main_loop_run(loop);
+        ws.release(server);
+        ws.release(client);
+        g_main_loop_unref(loop);
+    }
+}

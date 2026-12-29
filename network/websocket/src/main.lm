@@ -1,0 +1,107 @@
+// libsoup 3 uses the GLib main context, shared with GTK. Keep callbacks and
+// their data alive until the async operation or signal handler is finished.
+extern "C" function soup_server_new(first: ptr): ptr;
+extern "C" function soup_server_listen_local(server: ptr, port: u32, options: i32, error: ptr): i32;
+extern "C" function soup_server_add_websocket_handler(server: ptr, path: str, origin: str, protocols: ptr, cb: ptr, data: ptr, destroy: ptr);
+extern "C" function soup_session_new(): ptr;
+extern "C" function soup_session_set_timeout(session: ptr, seconds: u32);
+extern "C" function soup_session_set_proxy_resolver(session: ptr, resolver: ptr);
+extern "C" function soup_message_new(method: str, url: str): ptr;
+extern "C" function soup_message_set_flags(message: ptr, flags: i32);
+extern "C" function soup_session_websocket_connect_async(session: ptr, message: ptr, origin: str, protocols: ptr, priority: i32, cancel: ptr, cb: ptr, data: ptr);
+extern "C" function soup_session_websocket_connect_finish(session: ptr, result: ptr, error: ptr): ptr;
+extern "C" function soup_websocket_connection_set_max_incoming_payload_size(connection: ptr, size: u64);
+extern "C" function soup_websocket_connection_get_state(connection: ptr): i32;
+extern "C" function soup_websocket_connection_send_text(connection: ptr, text: str);
+extern "C" function soup_websocket_connection_close(connection: ptr, code: u16, reason: ptr);
+extern "C" function g_signal_connect_data(obj: ptr, signal: str, cb: ptr, data: ptr, destroy: ptr, flags: i32): u64;
+extern "C" function g_object_ref(obj: ptr): ptr;
+extern "C" function g_object_unref(obj: ptr);
+extern "C" function g_bytes_get_data(bytes: ptr, size: ptr): str;
+extern "C" function g_utf8_validate(text: str, length: i64, end: ptr): i32;
+
+// Accept upgrades on IPv4 loopback. The path is a prefix in libsoup.
+// The callback gets (server, message, path, borrowed connection, data).
+export unsafe function listenLocal(port: i64, path: str, origin: str, cb: ptr, data: ptr): ptr {
+    if (port < 1 || port > 65535 || !path.startsWith("/") || origin == "" || cb == 0) { return 0; }
+    const server = soup_server_new(0);
+    if (server == 0) { return 0; }
+    soup_server_add_websocket_handler(server, path, origin, 0, cb, data, 0);
+    if (soup_server_listen_local(server, port as u32, 2, 0) == 0) {
+        g_object_unref(server);
+        return 0;
+    }
+    return server;
+}
+
+// Use direct connections, including when the desktop has an HTTP proxy.
+export unsafe function newSession(): ptr {
+    const session = soup_session_new();
+    if (session != 0) {
+        soup_session_set_timeout(session, 10);
+        soup_session_set_proxy_resolver(session, 0);
+    }
+    return session;
+}
+
+// The callback gets (session, result, data). A false return means it will
+// never run. Disallow redirects during the upgrade.
+export unsafe function connectAsync(session: ptr, url: str, origin: str, cb: ptr, data: ptr): bool {
+    if (session == 0 || cb == 0 || origin == "") { return false; }
+    if (!url.startsWith("ws://") && !url.startsWith("wss://")) { return false; }
+    const message = soup_message_new("GET", url);
+    if (message == 0) { return false; }
+    soup_message_set_flags(message, 2);
+    soup_session_websocket_connect_async(session, message, origin, 0, 0, 0, cb, data);
+    g_object_unref(message);
+    return true;
+}
+
+// The caller owns one reference to a successful connection.
+export unsafe function finish(session: ptr, result: ptr): ptr {
+    return soup_session_websocket_connect_finish(session, result, 0);
+}
+
+export unsafe function retain(obj: ptr): ptr {
+    return g_object_ref(obj);
+}
+
+export unsafe function release(obj: ptr) {
+    if (obj != 0) { g_object_unref(obj); }
+}
+
+export unsafe function watch(connection: ptr, message: ptr, closed: ptr, data: ptr) {
+    soup_websocket_connection_set_max_incoming_payload_size(connection, 4096);
+    g_signal_connect_data(connection, "message", message, data, 0, 0);
+    g_signal_connect_data(connection, "closed", closed, data, 0, 0);
+}
+
+function valid(text: str): bool {
+    const n = text.len();
+    if (n == 0 || n > 4096) { return false; }
+    unsafe { return g_utf8_validate(text, n, 0) != 0; }
+}
+
+// libsoup terminates message data with a NUL outside the byte count.
+// Return a borrowed string for this callback only. Reject embedded NULs.
+export unsafe function readText(kind: i32, bytes: ptr): str {
+    if (kind != 1 || bytes == 0) { return ""; }
+    let n: i64 = 0;
+    const text = g_bytes_get_data(bytes, addrOf(n));
+    if (n < 1 || n > 4096 || text.len() != n || !valid(text)) { return ""; }
+    return text;
+}
+
+export unsafe function isOpen(connection: ptr): bool {
+    return connection != 0 && soup_websocket_connection_get_state(connection) == 1;
+}
+
+export unsafe function sendText(connection: ptr, text: str): bool {
+    if (!isOpen(connection) || !valid(text)) { return false; }
+    soup_websocket_connection_send_text(connection, text);
+    return true;
+}
+
+export unsafe function closeSocket(connection: ptr) {
+    if (isOpen(connection)) { soup_websocket_connection_close(connection, 1000, 0); }
+}
