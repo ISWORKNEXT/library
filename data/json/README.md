@@ -5,7 +5,7 @@ The package has no native dependencies. Tests run on Linux x86-64.
 The consumer example also runs on Linux ARM64 under QEMU.
 
 ```sh
-luma install json@0.1.0
+luma install json@0.2.0
 ```
 
 ## Read a message
@@ -43,6 +43,13 @@ a type mismatch or a number outside the integer range. Code `-2` means
 missing key or index. Code `-3` means more than one key matched, including
 equivalent escaped spellings. A JSON null comes back as the raw token
 `"null"`. Fractions and exponents also stay available as raw tokens.
+
+For frequent native callbacks, use `readString(doc, key, bytes)` with a
+mutable `Vec<u8>`. It clears the vector, decodes a string member into it
+and returns `ok(byteCount)` or an error with an empty vector. The bytes
+have no trailing NUL. Use `appendQuoted(bytes, text)` to append a quoted
+value to a vector without clearing its existing contents. These two
+functions avoid creating a new Luma string for each field.
 
 Each lookup checks the entire input and scans for the requested value.
 Use this API for small documents and bound the input size in your application.

@@ -108,13 +108,21 @@ function numberEnd(s: str, start: i64, end: i64): i64 {
     return i;
 }
 
+function literal(s: str, start: i64, end: i64, word: str): bool {
+    if (end - start < word.len()) { return false; }
+    for (const i of 0..word.len()) {
+        if (s[start + i] != word[i]) { return false; }
+    }
+    return true;
+}
+
 function valueEnd(s: str, start: i64, end: i64, depth: i64): i64 {
     if (start >= end) { return -1; }
     const c = s[start];
     if (c == 34) { return stringEnd(s, start, end); }
-    if (c == 110 && end - start >= 4 && s.slice(start, start + 4) == "null") { return start + 4; }
-    if (c == 116 && end - start >= 4 && s.slice(start, start + 4) == "true") { return start + 4; }
-    if (c == 102 && end - start >= 5 && s.slice(start, start + 5) == "false") { return start + 5; }
+    if (c == 110 && literal(s, start, end, "null")) { return start + 4; }
+    if (c == 116 && literal(s, start, end, "true")) { return start + 4; }
+    if (c == 102 && literal(s, start, end, "false")) { return start + 5; }
     if (c != 123 && c != 91) { return numberEnd(s, start, end); }
     if (depth >= 64) { return -1; }
     let close = 93;
@@ -146,31 +154,31 @@ export function valid(s: str): bool {
     return end >= 0 && spaces(s, end, n) == n;
 }
 
-export function quote(text: str): str {
+export function appendQuoted(mut out: Vec<u8>, text: str) {
     const hex = "0123456789abcdef";
-    let out = StringBuilder.new();
-    out.appendByte(34);
+    out.push(34);
     for (const i of 0..text.len()) {
         const c = text[i];
         if (c < 32) {
-            out.append("\\u00");
-            out.appendByte(hex[(c as i64) / 16]);
-            out.appendByte(hex[(c as i64) % 16]);
+            out.push(92);
+            out.push(117);
+            out.push(48);
+            out.push(48);
+            out.push(hex[(c as i64) / 16]);
+            out.push(hex[(c as i64) % 16]);
         } else {
-            if (c == 34 || c == 92) { out.appendByte(92); }
-            out.appendByte(c);
+            if (c == 34 || c == 92) { out.push(92); }
+            out.push(c);
         }
     }
-    out.appendByte(34);
-    return out.toString();
+    out.push(34);
 }
 
-function decode(s: str, start: i64, end: i64): str {
-    let out = StringBuilder.new();
+function decodeBytes(s: str, start: i64, end: i64, mut out: Vec<u8>) {
     let i = start + 1;
     while (i < end - 1) {
         if (s[i] != 92) {
-            out.appendByte(s[i]);
+            out.push(s[i]);
             i += 1;
             continue;
         }
@@ -178,18 +186,29 @@ function decode(s: str, start: i64, end: i64): str {
         if (cp > 65535) { i += 12; }
         else if (s[i + 1] == 117) { i += 6; }
         else { i += 2; }
-        if (cp < 128) { out.appendByte(cp as u8); }
+        if (cp < 128) { out.push(cp as u8); }
         else {
             if (cp >= 65536) {
-                out.appendByte((240 + cp / 262144) as u8);
-                out.appendByte((128 + (cp / 4096) % 64) as u8);
-            } else if (cp >= 2048) { out.appendByte((224 + cp / 4096) as u8); }
-            if (cp >= 2048) { out.appendByte((128 + (cp / 64) % 64) as u8); }
-            else { out.appendByte((192 + cp / 64) as u8); }
-            out.appendByte((128 + cp % 64) as u8);
+                out.push((240 + cp / 262144) as u8);
+                out.push((128 + (cp / 4096) % 64) as u8);
+            } else if (cp >= 2048) { out.push((224 + cp / 4096) as u8); }
+            if (cp >= 2048) { out.push((128 + (cp / 64) % 64) as u8); }
+            else { out.push((192 + cp / 64) as u8); }
+            out.push((128 + cp % 64) as u8);
         }
     }
+}
+
+function asText(bytes: Vec<u8>): str {
+    let out = StringBuilder.new();
+    for (const i of 0..bytes.len()) { out.appendByte(bytes[i]); }
     return out.toString();
+}
+
+export function quote(text: str): str {
+    let bytes = Vec<u8>.new();
+    appendQuoted(bytes, text);
+    return asText(bytes);
 }
 
 export function asString(s: str): Result<str, i64> {
@@ -197,11 +216,21 @@ export function asString(s: str): Result<str, i64> {
     const start = spaces(s, 0, n);
     const end = stringEnd(s, start, n);
     if (end < 0 || spaces(s, end, n) != n) { return err(-1); }
-    return ok(decode(s, start, end));
+    let bytes = Vec<u8>.new();
+    decodeBytes(s, start, end, bytes);
+    return ok(asText(bytes));
 }
 
-// A selected raw token can be passed straight to another accessor.
-function selectValue(s: str, name: str, index: i64): Result<str, i64> {
+function matches(bytes: Vec<u8>, key: str): bool {
+    if (bytes.len() != key.len()) { return false; }
+    for (const i of 0..bytes.len()) {
+        if (bytes[i] != key[i]) { return false; }
+    }
+    return true;
+}
+
+// Keep positions until the whole object has been checked for duplicate keys.
+function locate(s: str, name: str, index: i64): Result<i64, i64> {
     if (!valid(s)) { return err(-1); }
     const n = s.len();
     let i = spaces(s, 0, n);
@@ -209,25 +238,44 @@ function selectValue(s: str, name: str, index: i64): Result<str, i64> {
     if ((member && s[i] != 123) || (!member && s[i] != 91)) { return err(-1); }
     i = spaces(s, i + 1, n);
     let seen = 0;
-    let result = "";
+    let found = -1;
+    let key = Vec<u8>.new();
     while (s[i] != 93 && s[i] != 125) {
         let match = seen == index;
         if (member) {
             const end = stringEnd(s, i, n);
-            match = decode(s, i, end) == name;
+            key.clear();
+            decodeBytes(s, i, end, key);
+            match = matches(key, name);
             i = spaces(s, spaces(s, end, n) + 1, n);
         }
         const next = valueEnd(s, i, n, 1);
         if (match) {
-            if (result != "") { return err(-3); }
-            result = s.slice(i, next);
+            if (found >= 0) { return err(-3); }
+            found = i;
         }
         seen += 1;
         i = spaces(s, next, n);
         if (s[i] == 44) { i = spaces(s, i + 1, n); }
     }
-    if (result == "") { return err(-2); }
-    return ok(result);
+    if (found < 0) { return err(-2); }
+    return ok(found);
+}
+
+// Decode into caller-owned storage. No substring or permanent string is
+// needed when processing a stream of messages in a native callback.
+export function readString(s: str, key: str, mut out: Vec<u8>): Result<i64, i64> {
+    out.clear();
+    const start = locate(s, key, -1)?;
+    if (s[start] != 34) { return err(-1); }
+    const end = stringEnd(s, start, s.len());
+    decodeBytes(s, start, end, out);
+    return ok(out.len());
+}
+
+function selectValue(s: str, name: str, index: i64): Result<str, i64> {
+    const start = locate(s, name, index)?;
+    return ok(s.slice(start, valueEnd(s, start, s.len(), 1)));
 }
 
 export function get(s: str, key: str): Result<str, i64> {

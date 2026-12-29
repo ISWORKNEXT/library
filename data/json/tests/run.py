@@ -53,9 +53,15 @@ def main():
         subprocess.run(["luma", "new", "consumer"], cwd=root, check=True, timeout=20)
         shutil.copyfile(PACKAGE / "tests/consumer.lm", app / "src/main.lm")
         if args.catalog:
+            import tomllib
+
+            catalog = PACKAGE.parents[1] / "catalog/json.toml"
+            releases = tomllib.loads(catalog.read_text())
+            version = releases["latest"]
             luma("install", "json")
             lock = (app / "luma.lock").read_bytes()
-            luma("install", "json@0.1.0")
+            assert releases[version]["rev"].encode() in lock
+            luma("install", f"json@{version}")
             assert (app / "luma.lock").read_bytes() == lock
             (app / ".luma").rename(root / "original-cache")
             luma("install", "--locked")
@@ -66,6 +72,12 @@ def main():
             luma("build", *(["--release"] if profile == "release" else []))
             cases(app / "build" / profile / "consumer")
             print(profile, "JSON passed")
+        if not args.catalog or version != "0.1.0":
+            shutil.copyfile(PACKAGE / "tests/buffers.lm", app / "src/main.lm")
+            for flags in ([], ["--release"]):
+                output = subprocess.check_output(["luma", "run", *flags], cwd=app, timeout=30)
+                assert output.strip() == b"buffers passed"
+            print("JSON byte buffers passed")
 
 
 if __name__ == "__main__":
