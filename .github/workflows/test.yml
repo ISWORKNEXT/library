@@ -80,3 +80,6 @@ jobs:
           if [ "${{ matrix.version }}" = '0.10.10' ]; then
             /usr/bin/python3 network/websocket/tests/run.py --catalog
           fi
+          if [ "${{ matrix.version }}" = '0.10.11' ]; then
+            python3 data/json/tests/run.py --catalog
+          fi

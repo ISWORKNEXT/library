@@ -1,3 +1,4 @@
-latest = "0.2.0"
+latest = "0.3.0"
+"0.3.0" = { git = "https://github.com/luma-lang/library.git", rev = "1b74b58c9c5bbb6df5ba9a41d64af38fa2ff0e65", subdir = "database/sqlite" }
 "0.2.0" = { git = "https://github.com/luma-lang/library.git", rev = "0d2638d980882664dd64733ca8ceaef738aecb2c", subdir = "database/sqlite" }
 "0.1.0" = { git = "https://github.com/luma-lang/library.git", rev = "4b167561fbef10313610298bd8af7e87c1a8d232", subdir = "database/sqlite" }
