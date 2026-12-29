@@ -56,6 +56,8 @@ jobs:
           sudo apt-get install -y libpq-dev postgresql
           luma fmt --check database/postgresql/src/main.lm database/postgresql/tests/consumer.lm examples/postgres-migration/src/main.lm
           python3 database/postgresql/tests/run.py
+          luma fmt --check database/orm/src/main.lm database/orm/tests/consumer.lm examples/orm-tasks/src/*.lm
+          python3 database/orm/tests/run.py
 
       - name: Check HTTP requests, responses and timeouts on loopback
         if: matrix.version == '0.10.11'

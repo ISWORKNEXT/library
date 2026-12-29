@@ -1,0 +1,92 @@
+import * as orm from "orm";
+import * as models from "./models";
+
+function expect(result: Result<i64, i64>, code: i64) {
+    switch (result) {
+        case ok(_): panic("Expected failure");
+        case err(actual): assert(actual == code);
+    }
+}
+
+function exercise(): Result<i64, i64> {
+    const id = -5000000000;
+    const data = "O'Neil 🌙 สวัสดี; this is text";
+    let first = models.newInvoice(id);
+    first.amount = 1250;
+    first.owner = "Lin";
+    first.note = "";
+    const added = models.insertInvoice("", first)?;
+    assert(added == 1);
+    expect(models.insertInvoice("", first), -4);
+    first.amount = -1;
+    first.owner = "rolled back";
+    expect(models.updateInvoice("", first), -4);
+    let loaded = models.findInvoice("", id)?;
+    assert(loaded.number == id && loaded.note == "" && loaded.amount == 1250 && loaded.owner == "Lin");
+    loaded.note = data;
+    loaded.amount = 1400;
+    const changed = models.updateInvoice("", loaded)?;
+    assert(changed == 1);
+    const saved = models.findInvoice("", id)?;
+    assert(saved.note == data && saved.amount == 1400 && saved.owner == "Lin");
+
+    let label = models.newLabel(i64.MIN);
+    label.title = data;
+    const inserted = models.insertLabel("", label)?;
+    const actual = models.findLabel("", i64.MIN)?;
+    assert(actual.id == i64.MIN && actual.title == data);
+    const removed = models.deleteLabel("", i64.MIN)?;
+    assert(inserted == 1 && removed == 1);
+    switch (models.findLabel("", i64.MIN)) {
+        case ok(_): panic("Deleted label still exists");
+        case err(code): assert(code == -11);
+    }
+
+    // The low-level API can map a subset of the columns.
+    let partial = orm.key("invoice_id", id);
+    orm.integer(partial, "cents", 1800);
+    const updated = orm.update("", "BillingEntry", partial)?;
+    const projected = models.findInvoice("", id)?;
+    assert(updated == 1 && projected.note == data && projected.amount == 1800);
+    // A later column fails to decode. Do not return a partially replaced row.
+    let wrong = orm.key("invoice_id", id);
+    orm.integer(wrong, "cents", 99);
+    orm.integer(wrong, "owner", 33);
+    expect(orm.find("", "BillingEntry", wrong), -3);
+    assert(wrong[1].number == 99 && wrong[2].number == 33);
+    let nullable = orm.key("id", 1);
+    orm.text(nullable, "value", "old");
+    expect(orm.find("", "bad_data", nullable), -3);
+    assert(nullable[1].text == "old");
+    let duplicates = orm.key("id", 2);
+    orm.text(duplicates, "value", "old");
+    expect(orm.find("", "bad_data", duplicates), -7);
+    expect(orm.find("invalid_orm_option=bad", "bad_data", duplicates), -1);
+
+    // Reject malformed mappings before contacting libpq.
+    expect(orm.insert("invalid_orm_option=bad", "billing.entries", partial), -10);
+    expect(orm.remove("", "labels", "id; SELECT 1", id), -10);
+    expect(orm.remove("", "", "id", id), -10);
+    expect(orm.remove("", "1labels", "id", id), -10);
+    expect(orm.remove("", "labels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", id), -10);
+    let bad = orm.key("id", 1);
+    expect(orm.insert("", "labels", bad), -10);
+    orm.text(bad, "id", "duplicate");
+    expect(orm.update("", "labels", bad), -10);
+    let many = orm.key("id", 71);
+    for (const i of 0..63) { orm.integer(many, "c" + i.toString(), i); }
+    const wide = orm.insert("", "wide", many)?;
+    many[63].number = 0;
+    const count = orm.find("", "wide", many)?;
+    assert(wide == 1 && count == 1 && many[63].number == 62);
+    orm.integer(many, "extra", 123);
+    expect(orm.update("", "wide", many), -10);
+    return ok(1);
+}
+
+function main() {
+    switch (exercise()) {
+        case ok(_): println("ORM checks passed");
+        case err(code): panic("Unexpected ORM error " + code.toString());
+    }
+}

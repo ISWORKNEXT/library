@@ -1,0 +1,17 @@
+[Invoice]
+table = "BillingEntry"
+key = "number"
+
+[Invoice.fields]
+note = { type = "str", column = "group" }
+number = { type = "i64", column = "invoice_id" }
+amount = { type = "i64", column = "cents" }
+owner = { type = "str" }
+
+[Label]
+table = "labels"
+key = "id"
+
+[Label.fields]
+id = { type = "i64" }
+title = { type = "str" }

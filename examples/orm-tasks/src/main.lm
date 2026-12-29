@@ -1,0 +1,45 @@
+import * as models from "./models";
+import * as os from "os";
+
+function number(value: str): Result<i64, i64> {
+    switch (i64.parse(value)) {
+        case ok(n): return ok(n);
+        case err(_): return err(-12);
+    }
+}
+
+function run(): Result<i64, i64> {
+    if (os.argc() < 3) { return err(-12); }
+    const command = os.argStr(1);
+    const id = number(os.argStr(2))?;
+    if (command == "get" && os.argc() == 3) {
+        const task = models.findTask("", id)?;
+        println(task.title);
+        println(task.priority);
+        return ok(0);
+    }
+    if (command == "delete" && os.argc() == 3) {
+        return models.deleteTask("", id);
+    }
+    if ((command == "add" || command == "update") && os.argc() == 5) {
+        let task = models.newTask(id);
+        task.title = os.argStr(3);
+        task.priority = number(os.argStr(4))?;
+        if (task.priority < 1 || task.priority > 5) { return err(-12); }
+        if (command == "add") { return models.insertTask("", task); }
+        return models.updateTask("", task);
+    }
+    return err(-12);
+}
+
+function main() {
+    switch (run()) {
+        case ok(_): return;
+        case err(code): {
+            if (code == -11) { println("Task not found"); }
+            else if (code == -12) { println("Use add|update ID TITLE PRIORITY (1 to 5), get ID or delete ID"); }
+            else { println("Database operation failed with code " + code.toString()); }
+            os.exit(1);
+        }
+    }
+}
