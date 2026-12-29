@@ -1,0 +1,281 @@
+import * as net from "net";
+import * as os from "os";
+
+struct Request {
+    method: str,
+    path: str,
+    query: str,
+    body: str
+}
+
+struct Response {
+    status: i64,
+    body: str,
+    isJson: bool
+}
+
+export function text(body: str): Response {
+    return Response { status: 200, body: body, isJson: false };
+}
+
+// The caller supplies serialized JSON.
+export function json(body: str): Response {
+    return Response { status: 200, body: body, isJson: true };
+}
+
+export function notFound(): Response {
+    return Response { status: 404, body: "Not found\n", isJson: false };
+}
+
+export function withStatus(code: i64, response: Response): Response {
+    return Response { status: code, body: response.body, isJson: response.isJson };
+}
+
+function statusLine(code: i64): str {
+    if (code == 200) { return "200 OK"; }
+    if (code == 201) { return "201 Created"; }
+    if (code == 202) { return "202 Accepted"; }
+    if (code == 400) { return "400 Bad Request"; }
+    if (code == 401) { return "401 Unauthorized"; }
+    if (code == 403) { return "403 Forbidden"; }
+    if (code == 404) { return "404 Not Found"; }
+    if (code == 405) { return "405 Method Not Allowed"; }
+    if (code == 408) { return "408 Request Timeout"; }
+    if (code == 409) { return "409 Conflict"; }
+    if (code == 411) { return "411 Length Required"; }
+    if (code == 413) { return "413 Content Too Large"; }
+    if (code == 415) { return "415 Unsupported Media Type"; }
+    if (code == 417) { return "417 Expectation Failed"; }
+    if (code == 422) { return "422 Unprocessable Content"; }
+    if (code == 429) { return "429 Too Many Requests"; }
+    if (code == 431) { return "431 Request Header Fields Too Large"; }
+    if (code == 503) { return "503 Service Unavailable"; }
+    return "500 Internal Server Error";
+}
+
+function reply(fd: i64, code: i64, body: str, isJson: bool, head: bool) {
+    let out = StringBuilder.new();
+    out.append("HTTP/1.1 ");
+    out.append(statusLine(code));
+    out.append("\r\nConnection: close\r\n");
+    if (code == 405) { out.append("Allow: GET, HEAD, POST\r\n"); }
+    if (isJson) {
+        out.append("Content-Type: application/json\r\n");
+    } else {
+        out.append("Content-Type: text/plain; charset=utf-8\r\n");
+    }
+    out.append("Content-Length: ");
+    out.appendInt(body.len());
+    out.append("\r\n\r\n");
+    if (!head) { out.append(body); }
+    const data = out.toString();
+    let offset = net.send(fd, data);
+    while (offset > 0 && offset < data.len()) {
+        const sent = net.send(fd, data.slice(offset, data.len()));
+        if (sent <= 0) { return; }
+        offset += sent;
+    }
+}
+
+// An empty method means that there is nothing left for the handler to do.
+function reject(fd: i64, status: i64, head: bool): Request {
+    if (status != 0) { reply(fd, status, statusLine(status) + "\n", false, head); }
+    return Request { method: "", path: "", query: "", body: "" };
+}
+
+function tokenByte(c: u8): bool {
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) { return true; }
+    // HTTP token punctuation: ! # $ % & ' * + - . ^ _ ` | ~
+    if (c == 33 || (c >= 35 && c <= 39)) { return true; }
+    if (c == 42 || c == 43 || c == 45 || c == 46) { return true; }
+    return (c >= 94 && c <= 96) || c == 124 || c == 126;
+}
+
+// A negative result is an HTTP error code. Saturate while parsing so even
+// thousands of decimal digits in Content-Length cannot overflow.
+function bodyLength(headers: str, start: i64, method: str, needHost: bool): i64 {
+    const end = headers.len() - 2;
+    let i = start;
+    let host = false;
+    let length = -1;
+    while (i < end) {
+        const key = i;
+        while (i < end && tokenByte(headers[i])) { i += 1; }
+        if (i == key || i >= end || headers[i] != 58) { return -400; }
+        const name = headers.slice(key, i).toLower();
+        i += 1;
+        while (i < end && (headers[i] == 32 || headers[i] == 9)) { i += 1; }
+        const value = i;
+        while (i < end && headers[i] != 13) {
+            const c = headers[i];
+            if ((c < 32 && c != 9) || c == 127) { return -400; }
+            i += 1;
+        }
+        if (i + 1 >= end || headers[i + 1] != 10) { return -400; }
+        let stop = i;
+        while (stop > value && (headers[stop - 1] == 32 || headers[stop - 1] == 9)) { stop -= 1; }
+        if (name == "host") {
+            if (host || value == stop) { return -400; }
+            for (const j of value..stop) {
+                if (headers[j] <= 32 || headers[j] == 44) { return -400; }
+            }
+            host = true;
+        } else if (name == "content-length") {
+            if (length >= 0 || value == stop) { return -400; }
+            length = 0;
+            for (const j of value..stop) {
+                const digit = headers[j] as i64;
+                if (digit < 48 || digit > 57) { return -400; }
+                if (length <= 65536) { length = length * 10 + (digit - 48); }
+            }
+        } else if (name == "transfer-encoding") {
+            return -400;
+        } else if (name == "expect") {
+            return -417;
+        }
+        i += 2;
+    }
+    if (needHost && !host) { return -400; }
+    if (method == "POST") {
+        if (length < 0) { return -411; }
+        if (length > 65536) { return -413; }
+        return length;
+    }
+    if (method != "GET" && method != "HEAD") { return -405; }
+    if (length > 0) { return -400; }
+    return 0;
+}
+
+function readChunk(fd: i64, chunk: u8[], deadline: i64): i64 {
+    const left = deadline - os.nowMs();
+    if (left <= 0 || left > 2147483647) { return -408; }
+    const ready = net.waitReadable(fd, left);
+    if (ready == 0) { return -408; }
+    if (ready < 0) { return -1; }
+    return net.recvBytes(fd, chunk);
+}
+
+struct LastRead {
+    offset: i64,
+    count: i64,
+    deadline: i64
+}
+
+// The first body bytes may already be in the last read of the headers.
+function finishRequest(fd: i64, headers: str, chunk: u8[], last: LastRead): Request {
+    const head = headers.startsWith("HEAD ");
+    const end = headers.indexOf("\r\n") ?? 0;
+    const line = headers.slice(0, end).split(" ");
+    if (line.len() != 3 || line[0] == "" || line[1] == "") { return reject(fd, 400, head); }
+    if (line[2] != "HTTP/1.1" && line[2] != "HTTP/1.0") {
+        return reject(fd, 400, head);
+    }
+    const method = line[0];
+    const target = line[1];
+    for (const j of 0..method.len()) {
+        if (!tokenByte(method[j])) { return reject(fd, 400, head); }
+    }
+    if (target[0] != 47) { return reject(fd, 400, head); }
+    for (const j of 0..target.len()) {
+        if (target[j] <= 32 || target[j] == 35 || target[j] >= 127) { return reject(fd, 400, head); }
+    }
+    const length = bodyLength(headers, end + 2, method, line[2] == "HTTP/1.1");
+    if (length < 0) { return reject(fd, -length, head); }
+    let body = StringBuilder.new();
+    let i = last.offset;
+    let n = last.count;
+    // Validate the text as it arrives. A UTF-8 sequence may span reads.
+    let pending = 0;
+    let low = 128;
+    let high = 191;
+    while (body.len() < length) {
+        if (i == n) {
+            n = readChunk(fd, chunk, last.deadline);
+            if (n == -408) { return reject(fd, 408, head); }
+            if (n <= 0) { return reject(fd, 400, head); }
+            i = 0;
+        }
+        const b = chunk[i];
+        if (pending > 0) {
+            if (b < low || b > high) { return reject(fd, 400, head); }
+            pending -= 1;
+            low = 128;
+            high = 191;
+        } else if (b == 0) {
+            return reject(fd, 400, head);
+        } else if (b >= 128) {
+            if (b < 194 || b > 244) { return reject(fd, 400, head); }
+            if (b >= 240) { pending = 3; }
+            else if (b >= 224) { pending = 2; }
+            else { pending = 1; }
+            // Exclude overlong encodings, surrogates and values above U+10FFFF.
+            if (b == 224) { low = 160; }
+            if (b == 237) { high = 159; }
+            if (b == 240) { low = 144; }
+            if (b == 244) { high = 143; }
+        }
+        body.appendByte(b);
+        i += 1;
+    }
+    if (pending != 0) { return reject(fd, 400, head); }
+    const payload = body.toString();
+    const q = target.indexOf("?") ?? target.len();
+    let query = "";
+    if (q < target.len()) { query = target.slice(q + 1, target.len()); }
+    return Request { method: method, path: target.slice(0, q), query: query, body: payload };
+}
+
+function readRequest(fd: i64, timeoutMs: i64): Request {
+    const deadline = os.nowMs() + timeoutMs;
+    let request = StringBuilder.new();
+    let chunk: u8[4096] = [0; 4096];
+    let tail = 0;
+    let head = false;
+    while (true) {
+        const n = readChunk(fd, chunk, deadline);
+        if (n == -408) { return reject(fd, 408, head); }
+        if (n <= 0) {
+            if (request.isEmpty()) { return reject(fd, 0, head); }
+            return reject(fd, 400, head);
+        }
+        for (const i of 0..n) {
+            const b = chunk[i];
+            // Header lines end in CRLF, including when the pair spans reads.
+            if (b == 0 || ((tail & 255) == 13) != (b == 10)) { return reject(fd, 400, head); }
+            if (request.len() == 4) { head = tail == 0x48454144 && b == 32; } // "HEAD "
+            request.appendByte(b);
+            tail = ((tail << 8) | (b as i64)) & 4294967295;
+            if (tail == 0x0D0A0D0A) {
+                const last = LastRead { offset: i + 1, count: n, deadline: deadline };
+                return finishRequest(fd, request.toString(), chunk, last);
+            }
+            if (request.len() == 8192) { return reject(fd, 431, head); }
+        }
+    }
+    return reject(fd, 0, head);
+}
+
+// One request per connection. Calling the handler directly inside this loop
+// lets the compiler reclaim temporary strings at the end of each iteration.
+export function serveWithTimeout(port: i64, timeoutMs: i64, handler: (Request) => Response): i64 {
+    if (port < 1 || port > 65535 || timeoutMs < 1 || timeoutMs > 2147483647) { return 2; }
+    const server = net.tcpListen("127.0.0.1", port);
+    if (server < 0) { return 1; }
+    println("Listening on http://127.0.0.1:" + port.toString());
+    while (true) {
+        const client = net.tcpAccept(server);
+        if (client < 0) { break; }
+        const req = readRequest(client, timeoutMs);
+        if (req.method != "") {
+            const response = handler(req);
+            reply(client, response.status, response.body, response.isJson, req.method == "HEAD");
+        }
+        net.close(client);
+    }
+    net.close(server);
+    return 1;
+}
+
+export function serve(port: i64, handler: (Request) => Response): i64 {
+    return serveWithTimeout(port, 5000, handler);
+}
