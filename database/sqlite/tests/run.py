@@ -15,6 +15,25 @@ def luma(cwd, *args):
     return subprocess.check_output(["luma", *args], cwd=cwd, text=True, timeout=30).strip()
 
 
+def writes(app, root):
+    shutil.copyfile(PACKAGE / "tests/write.lm", app / "src/main.lm")
+    luma(app, "check")
+    for mode in ([], ["--release"]):
+        db = root / ("release.db" if mode else "debug.db")
+        with sqlite3.connect(db) as blocking:
+            blocking.execute("BEGIN EXCLUSIVE")
+            assert luma(app, "run", *mode, "--", db, "busy") == ""
+        blocking.close()
+        assert luma(app, "run", *mode, "--", db) == "sqlite writes passed"
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT * FROM entries").fetchall() == [
+                (-4999999999, "O'Neil 🌙 สวัสดี; DROP TABLE entries;", None)
+            ]
+            assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        conn.close()
+        print("transaction", "release" if mode else "debug", "passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -76,6 +95,9 @@ def main():
             assert count == "2", count
             assert not missing.exists() and db.read_bytes() == before
             print("release" if mode else "debug", "passed")
+        # The catalog points at the previous release until publication.
+        if not args.catalog or version != "0.1.0":
+            writes(app, root)
 
 
 if __name__ == "__main__":

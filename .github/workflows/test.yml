@@ -45,7 +45,7 @@ jobs:
       - name: Check formatting and run SQLite integration tests
         run: |
           luma -V
-          luma fmt --check database/sqlite/src/main.lm database/sqlite/tests/query.lm examples/player-count/src/main.lm
+          luma fmt --check database/sqlite/src/main.lm database/sqlite/tests/query.lm database/sqlite/tests/write.lm examples/player-count/src/main.lm
           python3 database/sqlite/tests/run.py
 
       - name: Install SQLite by commit and restore the lockfile

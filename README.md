@@ -4,7 +4,7 @@ Each directory with a library manifest is a separate package. Install a release 
 
 | Package | What it does | Requirements |
 | --- | --- | --- |
-| [sqlite](database/sqlite/) | Reads one integer from a parameterized SQLite query | Experimental. Linux x86-64, Luma 0.10.7 or later, a C linker and SQLite 3 |
+| [sqlite](database/sqlite/) | Reads an integer or commits a batch of statements with bound values | Experimental. Linux x86-64, Luma 0.10.7 or later, a C linker and SQLite 3 |
 
 ## Try the SQLite example
 

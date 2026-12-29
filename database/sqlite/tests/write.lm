@@ -1,0 +1,63 @@
+import { batch, statement, bindInt, bindText, bindNull, transaction, queryInt } from "sqlite";
+import * as os from "os";
+
+function expectError(result: Result<i64, i64>, expected: i64) {
+    switch (result) {
+        case ok(n): panic(`Expected error, committed ${n} statements`);
+        case err(code): {
+            if (code != expected) { panic(`Expected ${expected}, got ${code}`); }
+        }
+    }
+}
+
+function main() {
+    const path = os.argStr(1);
+    let changes = batch();
+    statement(changes, "CREATE TABLE entries(id INTEGER PRIMARY KEY, label TEXT UNIQUE, extra TEXT)");
+    statement(changes, "INSERT INTO entries VALUES(?1, ?2, ?3)");
+    bindInt(changes, -5000000000);
+    bindText(changes, "O'Neil 🌙 สวัสดี; DROP TABLE entries;");
+    bindNull(changes);
+    statement(changes, "UPDATE entries SET id = id + ?1 WHERE id + ?1 < 0");
+    bindInt(changes, 1);
+    if (os.argStr(2) == "busy") {
+        expectError(transaction(path, changes), 5);
+        return;
+    }
+    switch (transaction(path, changes)) {
+        case ok(n): assert(n == 3);
+        case err(code): panic(`Failed to commit (${code})`);
+    }
+    changes.clear();
+    expectError(transaction(path, changes), -6);
+    statement(changes, "DELETE FROM entries");
+    statement(changes, "INSERT INTO entries VALUES(1, 'new', NULL)");
+    statement(changes, "INSERT INTO entries VALUES(2, 'new', NULL)");
+    for (const i of 0..100) {
+        expectError(transaction(path, changes), 19);
+    }
+    changes.clear();
+    statement(changes, "DELETE FROM entries");
+    statement(changes, "/* no escape */ COMMIT");
+    expectError(transaction(path, changes), 23);
+    changes.clear();
+    statement(changes, "DELETE FROM entries; SELECT 1");
+    expectError(transaction(path, changes), -1);
+    changes.clear();
+    statement(changes, "SELECT 1");
+    expectError(transaction(path, changes), -5);
+    changes.clear();
+    statement(changes, "DELETE FROM entries WHERE id=?1");
+    expectError(transaction(path, changes), -6);
+    statement(changes, "DELETE FROM entries");
+    expectError(transaction(path, changes), -6);
+    changes.clear();
+    statement(changes, "DELETE FROM entries");
+    bindInt(changes, 1);
+    expectError(transaction(path, changes), -6);
+    switch (queryInt(path, "SELECT id FROM entries WHERE extra IS NULL AND id < ?1", 0)) {
+        case ok(n): assert(n == -4999999999);
+        case err(code): panic(`Rollback failed (${code})`);
+    }
+    println("sqlite writes passed");
+}
