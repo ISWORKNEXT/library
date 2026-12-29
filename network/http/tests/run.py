@@ -1,0 +1,198 @@
+"""Check a fresh Luma HTTP application through real loopback sockets."""
+import argparse
+from contextlib import contextmanager
+from http.client import parse_headers
+from io import BytesIO
+import os
+from pathlib import Path
+from select import select
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+PACKAGE = Path(__file__).resolve().parents[1]
+HOST = "127.0.0.1"
+HEALTH = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
+JSON = b'{"ok":true}\n'
+
+
+def port_number():
+    with socket.socket() as sock:
+        sock.bind((HOST, 0))
+        return sock.getsockname()[1]
+
+
+@contextmanager
+def server(exe, port, *args):
+    with subprocess.Popen([exe, *args]) as proc:
+        try:
+            deadline = time.monotonic() + 5
+            while True:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"server exited with {proc.returncode}")
+                try:
+                    request(port, HEALTH, expected=JSON, mime="application/json")
+                    break
+                except ConnectionRefusedError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
+            yield proc.pid
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+
+
+def request(port, *parts, code=200, expected=None, mime=None, pause=0.02):
+    with socket.create_connection((HOST, port), timeout=4) as sock:
+        for i, part in enumerate(parts):
+            if i and select([sock], [], [], pause)[0]:
+                break  # The server has already responded to a partial request.
+            sock.sendall(part)
+        with sock.makefile("rb") as stream:
+            # Read until close, including any bytes incorrectly sent after a HEAD.
+            raw = stream.read(100_000)
+    line, _, rest = raw.partition(b"\r\n")
+    assert line.startswith(f"HTTP/1.1 {code} ".encode()), (parts[0][:100], code, raw[:150])
+    header, sep, body = rest.partition(b"\r\n\r\n")
+    assert sep, raw[:150]
+    fields = parse_headers(BytesIO(header + sep))
+    assert fields.get_all("Connection") == ["close"], header
+    assert "Transfer-Encoding" not in fields, header
+    if parts[0].startswith(b"HEAD "):
+        assert body == b"", body[:100]
+    elif expected is not None:
+        assert body == expected, (len(body), body[:100], expected[:100])
+    length = len(expected) if expected is not None else len(body)
+    assert fields.get_all("Content-Length") == [str(length)], header
+    if mime:
+        assert "Content-Type" in fields and fields.get_content_type() == mime, header
+    if code == 405:
+        assert {m.strip() for m in fields["Allow"].split(",")} == {"GET", "HEAD", "POST"}, header
+    return body
+
+
+def post(n):
+    return f"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {n}\r\n\r\n".encode()
+
+
+def exercise(port):
+    request(port, HEALTH[:-3], b"\n\r", b"\n", expected=JSON, mime="application/json")
+    request(port, b"HEAD" + HEALTH[3:], expected=JSON, mime="application/json")
+    request(port, b"GET /where?q=x%20y&a=3?4 HTTP/1.1\r\nhOsT: local\r\n\r\n",
+            expected=b"GET /where q=x%20y&a=3?4", mime="text/plain")
+    request(port, b"GET /health HTTP/1.0\r\n\r\n", expected=JSON)
+    missing = request(port, b"GET /missing HTTP/1.1\r\nHost: local\r\n\r\n", code=404)
+    request(port, b"HEAD /missing HTTP/1.1\r\nHost: local\r\n\r\n", code=404, expected=missing)
+    for method in (b"PATCH", b"HEADER"):
+        assert request(port, method + HEALTH[3:], code=405)
+    message = "สวัสดี 🌙\r\nline two".encode()
+    request(port, post(len(message)) + message[:1], message[1:6], message[6:],
+            expected=message, mime="text/plain")
+    request(port, post(0), expected=b"")
+    request(port, post("0003\t") + b"abc", expected=b"abc")
+    request(port, post(0).replace(b"/echo", b"/created"), code=201, expected=JSON, mime="application/json")
+    request(port, post(65536) + b"x" * 65536, expected=b"x" * 65536)
+    prefix = post(len(message))[:-2] + b"X-Pad: "
+    for size in (4095, 4096, 4097, 8192):
+        headers = prefix.ljust(size - 4, b"a") + b"\r\n\r\n"
+        request(port, headers + message, expected=message)
+    request(port, prefix.ljust(8192, b"a"), code=431)
+    bad = request(port, b"GET /health HTTP/1.1\r\n\r\n", code=400)
+    request(port, b"HEAD /health HTTP/1.1\r\n\r\n", code=400, expected=bad)
+    for header in (b"GET /health HTTP/9\r\nHost: local",
+                   b"GET bad HTTP/1.1\r\nHost: local", b"GET /health HTTP/1.1\r\nHost: lo\x00cal",
+                   b"GET /health HTTP/1.1\r\nHost: "):
+        request(port, header + b"\r\n\r\n", code=400)
+    for extra in (b"Host: other", b"Content-Length: 1", b"Transfer-Encoding: chunked",
+                  b"X: one\r\n two", b"Bad Name: value", b"Missing-Colon", b"Bad : x",
+                  b"Content-Length: 0\r\ncontent-length: 0"):
+        request(port, HEALTH[:-2] + extra + b"\r\n\r\n", code=400)
+    for value in ("", "-1", "+1", "1.5", "5x", "3 4", "9" * 128 + "x"):
+        request(port, post(value), code=400)
+    request(port, post(65537), code=413)
+    request(port, post("9" * 128), code=413)
+    for body in (b"a\x00b", b"\xff", b"\xc0\x80", b"\xed\xa0\x80", b"\xf0\x9f"):
+        request(port, post(len(body)) + body, code=400)
+    request(port, b"POST /echo HTTP/1.1\r\nHost: local\r\n\r\n", code=411)
+    request(port, post(10)[:-2] + b"Expect: 100-continue\r\n\r\n", code=417)
+    request(port, HEALTH[:-1], code=408)
+    request(port, post(5) + b"ab", code=408)
+    # Each pause fits the 500 ms limit, but headers and body share one deadline.
+    request(port, post(2)[:-1], b"\na", b"b", pause=0.33, code=408)
+    request(port, HEALTH, expected=JSON)
+
+
+def check_memory(port, pid):
+    status = Path(f"/proc/{pid}/status")
+    if not status.exists():
+        return
+    samples = []
+    body = b"a" * 8192
+    for _ in range(7):
+        for _ in range(128):
+            request(port, post(len(body)) + body, expected=body)
+        samples.append(int(status.read_text().split("VmRSS:")[1].split()[0]))
+    assert max(samples) - min(samples) < 4096, samples
+    print("Server RSS in KiB after each 128 requests", samples)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--catalog", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        app = root / "consumer"
+
+        def luma(*params):
+            subprocess.run(["luma", *params], cwd=app, check=True, timeout=30)
+
+        subprocess.run(["luma", "new", "consumer"], cwd=root, check=True, timeout=15)
+        shutil.copyfile(PACKAGE / "tests/server.lm", app / "src/main.lm")
+        if args.catalog:
+            import tomllib
+
+            catalog = tomllib.loads((PACKAGE.parents[1] / "catalog/http.toml").read_text())
+            version = catalog["latest"]
+            luma("install", "http")
+            pins = (app / "luma.lock").read_bytes()
+            assert catalog[version]["rev"].encode() in pins
+            luma("install", f"http@{version}")
+            assert pins == (app / "luma.lock").read_bytes()
+            (app / ".luma").rename(root / "original-cache")
+            luma("install", "--locked")
+            luma("install", "--locked", "--offline")
+        else:
+            luma("install", "--path", PACKAGE)
+        name = "consumer.exe" if os.name == "nt" else "consumer"
+        for mode, flags in (("debug", []), ("release", ["--release"])):
+            luma("build", *flags)
+            port = port_number()
+            exe = app / "build" / mode / name
+            for invalid in ("0", "65536"):
+                assert subprocess.run([exe, invalid], timeout=3).returncode == 2
+            with server(exe, port, str(port)) as pid:
+                exercise(port)
+                check_memory(port, pid)
+            print("PASS", mode, "HTTP routing, fragmented requests, size limits and deadlines")
+
+        # Run the example with the installed package on a port chosen for this test.
+        port = port_number()
+        sample = (PACKAGE / "examples/server.lm").read_text()
+        assert "8080" in sample
+        (app / "src/main.lm").write_text(sample.replace('"../src/main"', '"http"').replace("8080", str(port)))
+        luma("build")
+        exe = app / "build" / "debug" / name
+        with server(exe, port):
+            request(port, b"GET / HTTP/1.1\r\nHost: local\r\n\r\n", expected=b"Hello, Luma!\n", mime="text/plain")
+            second = subprocess.run([exe], capture_output=True, timeout=5)
+            assert second.returncode == 1 and second.stdout + second.stderr, second
+        print("PASS HTTP server example")
+
+
+if __name__ == "__main__":
+    main()

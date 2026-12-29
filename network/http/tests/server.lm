@@ -1,0 +1,15 @@
+import { serveWithTimeout, text, json, notFound, withStatus } from "http";
+import * as os from "os";
+
+function main() {
+    let port = 0;
+    try { port = i64.parse(os.argStr(1))?; } catch (err) { os.exit(2); }
+    const code = serveWithTimeout(port, 500, (req) => {
+        if (req.path == "/health") { return json("{\"ok\":true}\n"); }
+        if (req.method == "POST" && req.path == "/created") { return withStatus(201, json("{\"ok\":true}\n")); }
+        if (req.path == "/where") { return text(req.method + " " + req.path + " " + req.query); }
+        if (req.method == "POST" && req.path == "/echo") { return text(req.body); }
+        return notFound();
+    });
+    os.exit(code);
+}
