@@ -1,10 +1,18 @@
 # SQLite for Luma
 
-This experimental package reads one integer from an existing SQLite database. The wrapper is written in Luma and calls the system SQLite library through its C API. It works with the full Luma 0.10.7 compiler on Linux x86-64.
+This experimental package reads one integer from an existing SQLite database. The wrapper is written in Luma and calls the system SQLite library through its C API. It runs on Linux x86-64 with the full Luma compiler, version 0.10.7 or later.
 
 ## Installation
 
-Install a C linker and SQLite development files. On Ubuntu, the packages are `build-essential` and `libsqlite3-dev`. With the full Luma 0.10.8 compiler, install this package from a specific commit.
+Install a C linker and SQLite development files. On Ubuntu, the packages are `build-essential` and `libsqlite3-dev`. With Git and the full Luma 0.10.9 compiler, run this in your application directory.
+
+```sh
+luma install sqlite
+```
+
+To select this exact release, use `luma install sqlite@0.1.0`. Commit `luma.toml` and `luma.lock` so teammates can restore it with `luma install --locked`.
+
+With Luma 0.10.8, use the full commit ID instead.
 
 ```sh
 luma install --git https://github.com/luma-lang/library.git --rev 4b167561fbef10313610298bd8af7e87c1a8d232 --subdir database/sqlite
