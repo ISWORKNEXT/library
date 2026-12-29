@@ -21,7 +21,7 @@ The example prints `2`, the number of players with a score of at least 1,000. Se
 
 ## Use a package in your project
 
-With the full Luma 0.10.9 compiler and Git on your PATH, run this in the directory containing your application’s `luma.toml`.
+With Git and the full Luma compiler (0.10.9 or later) on your PATH, run this in the directory containing your application’s `luma.toml`.
 
 ```sh
 luma install sqlite
@@ -49,6 +49,6 @@ A local install records a path in your application's `luma.toml`. Changes in the
 
 Choose a directory such as `database/sqlite`. Give the package its own `luma.toml`, version, source, usage example and tests. State which platforms you tested and list any native dependencies. Keep native calls inside the package so callers can use ordinary Luma types. After merging a release, [add its commit to the catalog](catalog/).
 
-To test the SQLite package on Linux x86-64, run `python3 database/sqlite/tests/run.py` from this directory. It installs the package into a temporary project, creates a database and checks debug and release builds. With Luma 0.10.8 or later, add `--git` to test a pinned checkout of the current commit. With Luma 0.10.9 and Python 3.11 or later, use `--catalog` to test both named installs against the published catalog.
+To test the SQLite package on Linux x86-64, run `python3 database/sqlite/tests/run.py` from this directory. It installs the package into a temporary project, creates a database and checks debug and release builds. With Luma 0.10.8 or later, add `--git` to test a pinned checkout of the current commit. With Luma 0.10.9 or later and Python 3.11 or later, use `--catalog` to test both named installs against the published catalog.
 
 [Package guide](https://luma.mindhas403.dev/learn/libraries/) · [Compiler](https://github.com/luma-lang/luma) · [MIT license](LICENSE)

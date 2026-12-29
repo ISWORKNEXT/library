@@ -19,6 +19,8 @@ jobs:
             sha256: 1d31f601479149e20934e4c8365c4bf99a988c90e275d878aff66ce873079ffb
           - version: '0.10.9'
             sha256: 66948f8057b2d957262d07c4cea7a6121bd70871ab7cf9f6503daf0885075e22
+          - version: '0.10.10'
+            sha256: c53f5bded70bb01c76a8d1971a0384313432e121506771ae09d38e6c0714db1d
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -51,7 +53,7 @@ jobs:
         run: python3 database/sqlite/tests/run.py --git
 
       - name: Test the proposed catalog by name and version
-        if: matrix.version == '0.10.9'
+        if: matrix.version == '0.10.9' || matrix.version == '0.10.10'
         run: |
           # Use this checkout as the catalog even on pull requests.
           mirror="$RUNNER_TEMP/library.git"
