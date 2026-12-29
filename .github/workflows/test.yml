@@ -106,4 +106,5 @@ jobs:
             python3 network/http/tests/run.py --catalog
             python3 network/httpclient/tests/run.py --catalog
             python3 database/postgresql/tests/run.py --catalog
+            python3 database/orm/tests/run.py --catalog
           fi

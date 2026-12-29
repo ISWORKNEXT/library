@@ -1,0 +1,2 @@
+latest = "0.1.0"
+"0.1.0" = { git = "https://github.com/luma-lang/library.git", rev = "52e79ec284ebd7d4d027c00fc1c7e586a06c5601", subdir = "database/orm" }
