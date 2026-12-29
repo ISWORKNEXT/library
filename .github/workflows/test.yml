@@ -81,7 +81,7 @@ jobs:
       - name: Exercise bounded HTTP reads and cancellation
         if: matrix.version == '0.10.11'
         run: |
-          luma fmt --check network/httpclient/src/main.lm network/httpclient/tests/client.lm
+          luma fmt --check network/httpclient/src/main.lm network/httpclient/tests/*.lm
           python3 network/httpclient/tests/run.py
 
       - name: Install SQLite by commit and restore the lockfile

@@ -20,6 +20,17 @@ extern "C" function g_error_free(error: ptr);
 extern "C" function g_object_unref(obj: ptr);
 extern "C" function g_cancellable_new(): ptr;
 extern "C" function g_cancellable_cancel(token: ptr);
+extern "C" function g_get_monotonic_time(): i64;
+extern "C" function g_async_queue_new(): ptr;
+extern "C" function g_async_queue_push(queue: ptr, data: ptr);
+extern "C" function g_async_queue_pop(queue: ptr): ptr;
+extern "C" function g_async_queue_timeout_pop(queue: ptr, micros: u64): ptr;
+extern "C" function g_async_queue_unref(queue: ptr);
+extern "C" function g_variant_new_int64(value: i64): ptr;
+extern "C" function g_variant_get_int64(value: ptr): i64;
+extern "C" function g_variant_unref(value: ptr);
+extern "C" function g_thread_try_new(name: str, work: ptr, data: ptr, error: ptr): ptr;
+extern "C" function g_thread_join(thread: ptr): ptr;
 
 enum HttpError {
     Invalid,
@@ -104,11 +115,15 @@ export function limits(seconds: i64, bytes: i64): Limits {
     return Limits { seconds: seconds, bytes: bytes };
 }
 
+function validLimits(policy: Limits): bool {
+    return policy.bytes >= 0 && policy.bytes <= 16777216 && policy.seconds >= 1 && policy.seconds <= 3600;
+}
+
 // The token is borrowed. Keep it alive until the call returns.
 export unsafe function getWith(url: str, policy: Limits, ca: str, token: ptr, mut out: Vec<u8>): Result<i64, HttpError> {
     out.clear();
     const limit = policy.bytes;
-    if (limit < 0 || limit > 16777216 || policy.seconds < 1 || policy.seconds > 3600) { return err(HttpError.Invalid); }
+    if (!validLimits(policy)) { return err(HttpError.Invalid); }
     if (!url.startsWith("https://") && !url.startsWith("http://")) { return err(HttpError.Invalid); }
     if (ca != "" && !ca.startsWith("/")) { return err(HttpError.Invalid); }
     const message = soup_message_new("GET", url);
@@ -147,4 +162,53 @@ export unsafe function getWith(url: str, policy: Limits, ca: str, token: ptr, mu
 
 export function get(url: str, seconds: i64, limit: i64, mut out: Vec<u8>): Result<i64, HttpError> {
     unsafe { return getWith(url, limits(seconds, limit), "", 0, out); }
+}
+
+// Only GLib objects cross the thread boundary. The caller owns all three
+// until join. The first two FIFO messages are the token and absolute deadline.
+export "C" function httpclientDeadline(queue: ptr): ptr {
+    unsafe {
+        const token = g_async_queue_pop(queue);
+        const deadline = g_variant_get_int64(g_async_queue_pop(queue));
+        const remaining = deadline - g_get_monotonic_time();
+        if (remaining > 0) {
+            if (g_async_queue_timeout_pop(queue, remaining as u64) != 0) { return 0; }
+        }
+        g_cancellable_cancel(token);
+    }
+    return 0;
+}
+
+export function getWithin(url: str, policy: Limits, totalMs: i64, mut out: Vec<u8>): Result<i64, HttpError> {
+    out.clear();
+    if (totalMs < 1 || totalMs > 3600000 || !validLimits(policy)) { return err(HttpError.Invalid); }
+    unsafe {
+        const deadline = g_get_monotonic_time() + totalMs * 1000;
+        const token = g_cancellable_new();
+        const queue = g_async_queue_new();
+        const time = g_variant_new_int64(deadline);
+        g_async_queue_push(queue, token);
+        g_async_queue_push(queue, time);
+        const thread = g_thread_try_new("http-deadline", fnPtr(httpclientDeadline), queue, 0);
+        if (thread == 0) {
+            g_async_queue_unref(queue);
+            g_variant_unref(time);
+            g_object_unref(token);
+            return err(HttpError.Transport);
+        }
+        const response = getWith(url, policy, "", token, out);
+        // Record completion before waking the timer. A late wakeup cannot
+        // turn an on-time result into a timeout or let a late result through.
+        const finished = g_get_monotonic_time();
+        g_async_queue_push(queue, token);
+        g_thread_join(thread);
+        g_async_queue_unref(queue);
+        g_variant_unref(time);
+        g_object_unref(token);
+        if (finished >= deadline) {
+            out.clear();
+            return err(HttpError.Timeout);
+        }
+        return response;
+    }
 }

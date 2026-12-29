@@ -1,14 +1,16 @@
 # HTTP GET for Luma
 
-Use this synchronous client in a script or on a worker thread. Version 0.1.0
-supports Linux x86-64 with the full Luma 0.10.11 compiler. Install a C linker,
+Use this synchronous client in a script or on a worker thread. Version 0.2.0
+supports Linux x86-64 with the full Luma 0.10.11 compiler or later. Install a C linker,
 libsoup 3 and a GIO TLS backend. On Ubuntu install `build-essential`,
 `libsoup-3.0-dev` and `glib-networking`.
 
 ## Read a response
 
-In your project run `luma install httpclient@0.1.0`. To test a local
-checkout use `luma install --path ../library/network/httpclient`.
+For 0.2.0, put this checkout next to your project and run
+`luma install --path ../library/network/httpclient` from the project.
+The catalog release `luma install httpclient@0.1.0` has `get` and `getWith`.
+
 Add these native libraries to `luma.toml`.
 
 ```toml
@@ -49,10 +51,26 @@ Use trusted URLs. No system proxy is used.
 
 ## Timeouts and cancellation
 
-The timeout of 1 to 3600 seconds applies to socket I/O. A server sending
-data slowly can keep the request alive longer. For an overall deadline,
-have a separate thread call `cancel(token)` at the deadline. The
-[test client](tests/client.lm) interrupts a blocked read this way.
+The timeout of 1 to 3600 seconds applies to each socket operation.
+A server sending a byte every second can keep a request alive for much
+longer. To also limit the whole request, replace the call in the example
+with this expression.
+
+```ts
+client.getWithin("http://127.0.0.1:8080/health", client.limits(3, 65536), 5000, body)
+```
+
+This allows three seconds per socket operation, 65536 response bytes and
+5000 milliseconds in total. The total must be 1 to 3600000 milliseconds.
+The monotonic clock starts before connecting and covers waiting for headers
+and reading the body. Either timeout returns `timeout` and clears the body.
+This call uses system certificate trust.
+
+Each call starts one timer thread and uses a private GLib cancellation
+token. Finishing early wakes and joins the timer immediately. Failure to
+start the timer returns `transport` without sending the request. Cancellation
+is cooperative. Scheduling, native operations that cannot be interrupted
+and cleanup may delay return past the deadline.
 
 The advanced `getWith(url, limits(seconds, bytes), ca, token, body)`
 call borrows a GLib cancellation token. In an unsafe block, allocate
@@ -71,3 +89,6 @@ Run `python3 network/httpclient/tests/run.py` from the repository root
 with Python 3 and OpenSSL installed. The test installs a temporary consumer,
 uses loopback servers and generates a temporary certificate. It exercises
 debug and release builds without changing the system trust store.
+The [deadline tests](tests/deadline.lm) include a server that never replies
+during the deadline and one that sends a byte every 50 milliseconds.
+Use `--catalog` to run the existing 0.1.0 checks separately.
