@@ -1,0 +1,28 @@
+// Run in an empty demo database. Existing labels survive a repeated migration.
+import * as pg from "postgresql";
+import * as os from "os";
+
+function migrate(): Result<i64, i64> {
+    let change = pg.batch();
+    pg.statement(change, "CREATE TABLE IF NOT EXISTS luma_migrations(version bigint PRIMARY KEY)");
+    pg.statement(change, "CREATE TABLE IF NOT EXISTS luma_labels(id bigint PRIMARY KEY, label text NOT NULL)");
+    pg.statement(change, "ALTER TABLE luma_labels ADD COLUMN IF NOT EXISTS notes text");
+    pg.statement(change, "INSERT INTO luma_labels VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING");
+    pg.bindInt(change, 1);
+    pg.bindText(change, "Inbox");
+    pg.bindNull(change);
+    pg.statement(change, "INSERT INTO luma_migrations VALUES ($1) ON CONFLICT DO NOTHING");
+    pg.bindInt(change, 1);
+    // An empty connection string uses the normal PostgreSQL environment.
+    return pg.transaction("", change);
+}
+
+function main() {
+    switch (migrate()) {
+        case ok(_): println("Label schema version 1 installed");
+        case err(code): {
+            println(`Could not install schema (${code})`);
+            os.exit(1);
+        }
+    }
+}

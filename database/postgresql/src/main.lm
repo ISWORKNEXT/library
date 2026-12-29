@@ -1,0 +1,280 @@
+// One connection per operation. Neither the PGconn nor PGresult escapes.
+extern "C" function PQconnectdb(options: str): ptr;
+extern "C" function PQstatus(db: ptr): i32;
+extern "C" function PQfinish(db: ptr);
+extern "C" function PQsetClientEncoding(db: ptr, name: str): i32;
+extern "C" function PQsetNoticeProcessor(db: ptr, handler: ptr, data: ptr): ptr;
+extern "C" function PQexec(db: ptr, statement: str): ptr;
+extern "C" function PQsendQueryParams(db: ptr, statement: str, n: i32, types: ptr, values: ptr, sizes: ptr, formats: ptr, binary: i32): i32;
+extern "C" function PQsetSingleRowMode(db: ptr): i32;
+extern "C" function PQgetResult(db: ptr): ptr;
+extern "C" function PQresultStatus(result: ptr): i32;
+extern "C" function PQclear(result: ptr);
+extern "C" function PQnfields(result: ptr): i32;
+extern "C" function PQftype(result: ptr, col: i32): u32;
+extern "C" function PQgetisnull(result: ptr, row: i32, col: i32): i32;
+extern "C" function PQgetlength(result: ptr, row: i32, col: i32): i32;
+extern "C" function PQgetvalue(result: ptr, row: i32, col: i32): str;
+
+// A server notice can contain application data. Do not log it by default.
+export "C" function lumaPgNotice(data: ptr, message: ptr) {}
+
+function connect(options: str): Result<ptr, i64> {
+    unsafe {
+        const db = PQconnectdb(options);
+        if (db == 0) { return err(-1); }
+        PQsetNoticeProcessor(db, fnPtr(lumaPgNotice), 0);
+        if (PQstatus(db) != 0 || PQsetClientEncoding(db, "UTF8") != 0) {
+            PQfinish(db);
+            return err(-1);
+        }
+        return ok(db);
+    }
+}
+
+enum Part {
+    Command(str),
+    Value(str),
+    Null
+}
+
+export function batch(): Vec<Part> {
+    return Vec<Part>.new();
+}
+
+export function statement(mut parts: Vec<Part>, sql: str) {
+    parts.push(Part.Command(sql));
+}
+
+export function bindInt(mut parts: Vec<Part>, value: i64) {
+    parts.push(Part.Value(value.toString()));
+}
+
+export function bindText(mut parts: Vec<Part>, value: str) {
+    parts.push(Part.Value(value));
+}
+
+export function bindNull(mut parts: Vec<Part>) {
+    parts.push(Part.Null);
+}
+
+// SQL comes from the application. Only the wrapper issues transaction
+// control commands. The extended query protocol accepts one statement.
+function allowed(sql: str, reading: bool): bool {
+    let end = 0;
+    while (end < sql.len()) {
+        const c = sql[end];
+        if (c == 32 || c == 9 || c == 13 || c == 10) { break; }
+        if (end == 8) { return false; }
+        end += 1;
+    }
+    const verb = sql.slice(0, end).toUpper();
+    if (reading) { return verb == "SELECT"; }
+    return verb == "CREATE" || verb == "ALTER" || verb == "DROP" || verb == "INSERT"
+    || verb == "UPDATE" || verb == "DELETE" || verb == "TRUNCATE";
+}
+
+function sendQuery(db: ptr, parts: Vec<Part>, index: i64, reading: bool): Result<i64, i64> {
+    let sql = "";
+    switch (parts[index]) {
+        case Part.Command(text): sql = text;
+        case Part.Value(_): return err(-6);
+        case Part.Null: return err(-6);
+    }
+    if (!allowed(sql, reading)) { return err(-2); }
+    let values: i64[64] = [0; 64];
+    let empty: u8[1] = [0; 1];
+    let count = 0;
+    let pos = index + 1;
+    while (pos < parts.len()) {
+        let next = false;
+        switch (parts[pos]) {
+            case Part.Command(_): next = true;
+            case Part.Null: {
+                if (count == 64) { return err(-6); }
+                values[count] = 0;
+            }
+            case Part.Value(text): {
+                if (count == 64) { return err(-6); }
+                unsafe {
+                    if (text == "") { values[count] = addrOf(empty[0]); }
+                    else { values[count] = addrOf(text[0]); }
+                }
+            }
+        }
+        if (next) { break; }
+        pos += 1;
+        count += 1;
+    }
+    if (reading && pos != parts.len()) { return err(-6); }
+    unsafe {
+        // libpq copies the caller's text values before this call returns.
+        if (PQsendQueryParams(db, sql, count as i32, 0, addrOf(values[0]), 0, 0, 0) != 1) {
+            return err(-4);
+        }
+        if (PQsetSingleRowMode(db) != 1) { return err(-4); }
+    }
+    return ok(pos);
+}
+
+unsafe function control(db: ptr, command: str): bool {
+    const result = PQexec(db, command);
+    if (result == 0) { return false; }
+    const status = PQresultStatus(result);
+    PQclear(result);
+    return status == 1;
+}
+
+function commit(db: ptr, parts: Vec<Part>): Result<i64, i64> {
+    let count = 0;
+    let pos = 0;
+    unsafe {
+        if (!control(db, "BEGIN")) { return err(-4); }
+        while (pos < parts.len()) {
+            pos = sendQuery(db, parts, pos, false)?;
+            const result = PQgetResult(db);
+            if (result == 0) { return err(-4); }
+            const status = PQresultStatus(result);
+            PQclear(result);
+            if (status != 1) { return err(-4); }
+            const extra = PQgetResult(db);
+            if (extra != 0) { PQclear(extra); return err(-4); }
+            count += 1;
+        }
+        if (!control(db, "COMMIT")) { return err(-5); }
+    }
+    return ok(count);
+}
+
+export function transaction(options: str, parts: Vec<Part>): Result<i64, i64> {
+    if (parts.isEmpty()) { return err(-6); }
+    const db = connect(options)?;
+    const result = commit(db, parts);
+    // Closing an unfinished transaction rolls back all its changes.
+    unsafe { PQfinish(db); }
+    return result;
+}
+
+enum Cell {
+    Width(i64),
+    Integer(i64),
+    Text(str),
+    Null
+}
+
+export function rows(): Vec<Cell> {
+    return Vec<Cell>.new();
+}
+
+unsafe function copyRow(result: ptr, mut out: Vec<Cell>, budget: i64): Result<i64, i64> {
+    let left = budget;
+    const width = PQnfields(result) as i64;
+    if (out.isEmpty()) { out.push(Cell.Width(width)); }
+    if (width < 1 || out.len() + width > 100001) { return err(-7); }
+    for (const i of 0..width) {
+        const col = i as i32;
+        if (PQgetisnull(result, 0, col) != 0) {
+            out.push(Cell.Null);
+            continue;
+        }
+        const size = PQgetlength(result, 0, col) as i64;
+        if (size < 0 || size > left) { return err(-7); }
+        left -= size;
+        const kind = PQftype(result, col);
+        const raw = PQgetvalue(result, 0, col);
+        // PostgreSQL int2 / int4 / int8 and text / varchar.
+        if (kind == 21 || kind == 23 || kind == 20) {
+            switch (i64.parse(raw)) {
+                case ok(value): out.push(Cell.Integer(value));
+                case err(_): return err(-3);
+            }
+        } else if (kind == 25 || kind == 1043) {
+            let text = StringBuilder.new();
+            for (const j of 0..size) { text.appendByte(raw[j]); }
+            out.push(Cell.Text(text.toString()));
+        } else { return err(-3); }
+    }
+    return ok(left);
+}
+
+function collect(db: ptr, parts: Vec<Part>, limit: i64, mut out: Vec<Cell>): Result<i64, i64> {
+    unsafe {
+        if (!control(db, "BEGIN READ ONLY")) { return err(-4); }
+        const sent = sendQuery(db, parts, 0, true)?;
+        let count = 0;
+        let remaining = 4194304;
+        while (true) {
+            const result = PQgetResult(db);
+            if (result == 0) { return err(-4); }
+            const status = PQresultStatus(result);
+            if (status == 2) {
+                PQclear(result);
+                return ok(count);
+            }
+            // PGRES_SINGLE_TUPLE. Release each row before fetching the next.
+            if (status != 9) { PQclear(result); return err(-4); }
+            if (count >= limit) { PQclear(result); return err(-7); }
+            const copied = copyRow(result, out, remaining);
+            PQclear(result);
+            remaining = copied?;
+            count += 1;
+        }
+    }
+    return err(-4);
+}
+
+export function queryRows(options: str, parts: Vec<Part>, limit: i64, mut out: Vec<Cell>): Result<i64, i64> {
+    out.clear();
+    if (parts.isEmpty()) { return err(-6); }
+    if (limit < 1) { return err(-7); }
+    const db = connect(options)?;
+    const result = collect(db, parts, limit, out);
+    unsafe { PQfinish(db); }
+    switch (result) {
+        case ok(n): return ok(n);
+        case err(code): { out.clear(); return err(code); }
+    }
+}
+
+function offset(out: Vec<Cell>, row: i64, col: i64): Result<i64, i64> {
+    if (out.isEmpty() || row < 0 || col < 0) { return err(-8); }
+    switch (out[0]) {
+        case Cell.Width(width): {
+            if (width <= 0 || col >= width || row >= (out.len() - 1) / width) { return err(-8); }
+            return ok(1 + row * width + col);
+        }
+        case Cell.Integer(_): return err(-8);
+        case Cell.Text(_): return err(-8);
+        case Cell.Null: return err(-8);
+    }
+}
+
+export function intAt(out: Vec<Cell>, row: i64, col: i64): Result<i64, i64> {
+    const i = offset(out, row, col)?;
+    switch (out[i]) {
+        case Cell.Integer(value): return ok(value);
+        case Cell.Text(_): return err(-3);
+        case Cell.Null: return err(-3);
+        case Cell.Width(_): return err(-3);
+    }
+}
+
+export function textAt(out: Vec<Cell>, row: i64, col: i64): Result<str, i64> {
+    const i = offset(out, row, col)?;
+    switch (out[i]) {
+        case Cell.Text(value): return ok(value);
+        case Cell.Integer(_): return err(-3);
+        case Cell.Null: return err(-3);
+        case Cell.Width(_): return err(-3);
+    }
+}
+
+export function isNull(out: Vec<Cell>, row: i64, col: i64): Result<bool, i64> {
+    const i = offset(out, row, col)?;
+    switch (out[i]) {
+        case Cell.Null: return ok(true);
+        case Cell.Integer(_): return ok(false);
+        case Cell.Text(_): return ok(false);
+        case Cell.Width(_): return err(-3);
+    }
+}
