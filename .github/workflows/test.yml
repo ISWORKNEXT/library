@@ -53,7 +53,7 @@ jobs:
       - name: Compare JSON strings and values with Python
         if: matrix.version == '0.10.11'
         run: |
-          luma fmt --check data/json/src/main.lm data/json/tests/consumer.lm
+          luma fmt --check data/json/src/main.lm data/json/tests/consumer.lm data/json/tests/buffers.lm
           python3 data/json/tests/run.py
 
       - name: Check WebSocket loopback and TLS

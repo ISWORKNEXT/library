@@ -1,0 +1,32 @@
+import * as json from "json";
+
+function bufferTest(): Result<i64, i64> {
+    let bytes = Vec<u8>.new();
+    const doc = "{\"\\u0061\":\"ไทย \\ud83c\\udf19\"}";
+    const size = json.readString(doc, "a", bytes)?;
+    const wanted = "ไทย 🌙";
+    assert(size == wanted.len());
+    for (const j of 0..size) { assert(bytes[j] == wanted[j]); }
+    const empty = json.readString("{\"a\":\"\"}", "a", bytes)?;
+    assert(empty == 0 && bytes.isEmpty());
+    bytes.push(91);
+    json.appendQuoted(bytes, "a");
+    bytes.push(44);
+    json.appendQuoted(bytes, "b");
+    bytes.push(93);
+    const array = "[\"a\",\"b\"]";
+    assert(bytes.len() == array.len());
+    for (const i of 0..bytes.len()) { assert(bytes[i] == array[i]); }
+    switch (json.readString("{\"a\":null}", "a", bytes)) {
+        case ok(_): panic("expected string error");
+        case err(e): assert(e == -1 && bytes.isEmpty());
+    }
+    return ok(size);
+}
+
+function main() {
+    switch (bufferTest()) {
+        case ok(_): println("buffers passed");
+        case err(_): panic("failed to read string bytes");
+    }
+}
