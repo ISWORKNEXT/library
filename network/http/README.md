@@ -1,0 +1,97 @@
+# HTTP for Luma
+
+Serve a local tool, a test endpoint or a small API on `127.0.0.1`.
+Use the full Luma compiler 0.10.11 or later. The package has no native
+dependencies.
+
+## Try it
+
+From this repository's root, run `luma network/http/examples/server.lm`.
+To use the package in a new project, run
+
+```sh
+luma new hello
+cd hello
+luma install http
+```
+
+Put this in `src/main.lm` and run `luma run`.
+
+```typescript
+import { serve, text, json, notFound } from "http";
+import * as os from "os";
+
+const code = serve(8080, (req) => {
+    if (req.path == "/") { return text("Hello, Luma!\n"); }
+    if (req.path == "/health") { return json("{\"ok\":true}\n"); }
+    if (req.method == "POST" && req.path == "/echo") { return text(req.body); }
+    return notFound();
+});
+println("Could not serve on 127.0.0.1:8080. Check the port and try again.");
+os.exit(code);
+```
+
+Try these requests in another terminal. Stop the server with Ctrl+C.
+
+```sh
+curl http://127.0.0.1:8080/
+curl -I http://127.0.0.1:8080/health
+curl --data 'สวัสดี 🌙' http://127.0.0.1:8080/echo
+```
+
+## Write a handler
+
+Use a named import and pass the handler directly to `serve` so Luma can
+infer the type of `req`. For `GET /search?q=red%20shoes HTTP/1.1`, the
+handler receives these fields.
+
+| Field | Value |
+| --- | --- |
+| `req.method` | `"GET"`, `"HEAD"` or `"POST"` |
+| `req.path` | `"/search"` |
+| `req.query` | `"q=red%20shoes"`, or `""` if absent |
+| `req.body` | UTF-8 text for POST, otherwise `""` |
+
+The path and query preserve percent escapes. Routes match the conditions
+you write. Check the method before performing any work specific to POST.
+HEAD runs the handler and returns the headers and content length without
+writing a body.
+
+- `text(body)` returns UTF-8 plain text with status 200.
+- `json(body)` sends an already serialized JSON string with status 200.
+  It sets the content type. Use the [JSON package](../../data/json/)
+  to quote user-supplied strings.
+- `notFound()` replies with status 404 and a short message.
+- Import `withStatus` to change a response code, for example
+  `return withStatus(201, json("{\"id\":42}"));`. Supported codes are
+  200, 201, 202, 400, 401, 403, 404, 405, 408, 409, 411, 413, 415, 417,
+  422, 429, 431, 500 and 503. Other codes produce a 500 status.
+
+## Request limits
+
+The server accepts one connection at a time and closes it after one response.
+Anyone on the machine can reach it. Use it with trusted local clients.
+There is no authentication, TLS, persistent connection or streaming support.
+
+- HTTP/1.0 and HTTP/1.1 requests need a path beginning with `/` and CRLF
+  line endings. HTTP/1.1 requires one nonempty Host field. Headers including
+  the request line and final blank line can total up to 8,192 bytes.
+- POST requires one decimal Content-Length, from 0 through 65,536 bytes.
+  GET and HEAD accept no body. Invalid UTF-8, NUL bytes, repeated lengths,
+  transfer codings and Expect headers are rejected.
+- `serve` gives the client five seconds to send the complete request.
+  Import `serveWithTimeout` and call `serveWithTimeout(8080, 1500, (req) => text(req.path))`
+  for 1.5 seconds instead. Handler time and blocking writes have no deadline.
+- Both functions return 2 for an invalid port or timeout and 1 if listening
+  or accepting fails. Valid ports are 1–65535 and valid timeouts are
+  1–2147483647 milliseconds.
+
+## Test
+
+Run `python3 network/http/tests/run.py` from the library checkout with
+`luma` on PATH. This installs the local package and checks debug and release
+applications through loopback sockets. The tests cover fragmentation, UTF-8,
+size limits, deadlines, startup errors and memory use on Linux.
+
+Tested on Linux x86-64, Linux ARM64 under QEMU and Windows x86-64 under
+Wine. The macOS ARM64 and x86-64 examples were cross-compiled on Linux.

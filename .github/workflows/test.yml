@@ -50,6 +50,12 @@ jobs:
           luma fmt --check database/sqlite/src/main.lm database/sqlite/tests/query.lm database/sqlite/tests/write.lm database/sqlite/tests/rows.lm examples/player-count/src/main.lm
           python3 database/sqlite/tests/run.py
 
+      - name: Check HTTP requests, responses and timeouts on loopback
+        if: matrix.version == '0.10.11'
+        run: |
+          luma fmt --check network/http/src/*.lm network/http/examples/*.lm network/http/tests/*.lm
+          python3 network/http/tests/run.py
+
       - name: Compare JSON strings and values with Python
         if: matrix.version == '0.10.11'
         run: |
