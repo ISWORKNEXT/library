@@ -1,0 +1,104 @@
+"""Check the installed package against disposable loopback servers."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import shutil
+import ssl
+import subprocess
+import tempfile
+from threading import Thread
+import time
+
+PACKAGE = Path(__file__).resolve().parents[1]
+PAYLOAD = bytes(range(256)) * 32
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/stall":
+            time.sleep(3)
+            return
+        if self.path in ("/chunked", "/oversize"):
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for block in (PAYLOAD[:127], PAYLOAD[127:]):
+                self.wfile.write(b"%x\r\n" % len(block) + block + b"\r\n")
+            if self.path == "/oversize":
+                self.wfile.write(b"1\r\nz\r\n")
+            self.wfile.write(b"0\r\n\r\n")
+            return
+        status = {"/missing": 404, "/redirect": 302, "/empty": 204}.get(self.path, 200)
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "/")
+        size = 0 if status in (204, 302) else len(PAYLOAD)
+        self.send_header("Content-Length", str(size + (self.path == "/large")))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.path != "/large":
+            self.wfile.write(PAYLOAD[:17 if self.path == "/short" else size])
+
+
+@contextmanager
+def serve(tls=None):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        if tls:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http{'s' if tls else ''}://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def check(binary, url, expected, *options):
+    run = subprocess.run([binary, url, *options], env=dict(os.environ, G_DEBUG="fatal-warnings"),
+                         text=True, stdout=subprocess.PIPE, check=True, timeout=8)
+    assert run.stdout.split() == expected.split(), (url, options, expected, run.stdout)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "src").mkdir()
+    shutil.copy(PACKAGE / "tests/client.lm", root / "src/main.lm")
+    (root / "luma.toml").write_text("""[package]
+name = "fetch"
+version = "0.1.0"
+edition = "2026"
+
+[dependencies.native]
+libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
+""")
+    subprocess.run(["luma", "install", "--path", PACKAGE], cwd=root, check=True)
+    cert, key = root / "server.pem", root / "server.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", key, "-out", cert], stderr=subprocess.PIPE, check=True)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    with serve() as plain, serve(tls) as secure:
+        for mode, flags in (("debug", []), ("release", ["--release"])):
+            subprocess.run(["luma", "build", *flags], cwd=root, check=True)
+            binary = root / "build" / mode / "fetch"
+            body = f"{len(PAYLOAD)} {sum(PAYLOAD)}"
+            for path, expected in (("/", "200 " + body), ("/chunked", "200 " + body),
+                                   ("/missing", "404 " + body), ("/empty", "204 0 0"),
+                                   ("/redirect", "302 0 0"), ("/oversize", "too_large"),
+                                   ("/large", "too_large"), ("/short", "truncated"),
+                                   ("/stall", "timeout")):
+                check(binary, plain + path, expected)
+            check(binary, "file:///tmp", "invalid")
+            check(binary, plain + "/", "cancelled", "cancel")
+            check(binary, plain + "/stall", "cancelled", "interrupt")
+            check(binary, secure + "/", "certificate")
+            check(binary, secure + "/", "200 8192", cert)
+            print("PASS", mode, "HTTP and TLS, limits, timeout, cancellation and status handling")

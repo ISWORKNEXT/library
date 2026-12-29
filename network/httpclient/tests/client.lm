@@ -1,0 +1,63 @@
+import * as http from "httpclient";
+import * as os from "os";
+
+extern "C" function g_thread_new(name: str, work: ptr, data: ptr): ptr;
+extern "C" function g_thread_join(thread: ptr): ptr;
+extern "C" function g_usleep(micros: u64);
+
+export "C" function stopRequest(token: ptr): ptr {
+    unsafe {
+        g_usleep(200000);
+        http.cancel(token);
+    }
+    return 0;
+}
+
+function main() {
+    let data = Vec<u8>.new();
+    data.push(42);
+    const url = os.argStr(1);
+    if (os.argc() == 2) {
+        switch (http.get(url, 1, 8192, data)) {
+            case ok(status): {
+                println(status);
+                println(data.len());
+                let sum = 0;
+                for (const i of 0..data.len()) { sum += data[i] as i64; }
+                println(sum);
+            }
+            case err(e): {
+                assert(data.isEmpty());
+                println(http.errorName(e));
+            }
+        }
+        return;
+    }
+    unsafe {
+        const token = http.newToken();
+        assert(token != 0);
+        let ca = os.argStr(2);
+        let thread: ptr = 0;
+        if (ca == "interrupt") {
+            thread = g_thread_new("interrupt", fnPtr(stopRequest), token);
+            ca = "";
+        }
+        if (ca == "cancel") {
+            http.cancel(token);
+            ca = "";
+        }
+        const response = http.getWith(url, http.limits(1, 8192), ca, token, data);
+        if (thread != 0) { g_thread_join(thread); }
+        http.freeToken(token);
+        switch (response) {
+            case ok(status): {
+                println(status);
+                println(data.len());
+            }
+            case err(e): {
+                assert(data.isEmpty());
+                println(http.errorName(e));
+            }
+        }
+    }
+}

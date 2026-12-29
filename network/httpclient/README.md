@@ -1,0 +1,72 @@
+# HTTP GET for Luma
+
+Use this synchronous client in a script or on a worker thread. Version 0.1.0
+supports Linux x86-64 with the full Luma 0.10.11 compiler. Install a C linker,
+libsoup 3 and a GIO TLS backend. On Ubuntu install `build-essential`,
+`libsoup-3.0-dev` and `glib-networking`.
+
+## Read a response
+
+In your Luma project, run `luma install --path ../library/network/httpclient`
+with the path to this checkout. Add these native libraries to `luma.toml`.
+
+```toml
+[dependencies.native]
+libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
+```
+
+With a server listening locally, use this as `src/main.lm` and run
+`luma run`. The [server example](../http/examples/server.lm) has a
+matching endpoint.
+
+```ts
+import * as client from "httpclient";
+
+function main() {
+    let body = Vec<u8>.new();
+    switch (client.get("http://127.0.0.1:8080/health", 3, 65536, body)) {
+        case ok(status): {
+            println(status);
+            println(body.len());
+        }
+        case err(problem): println(client.errorName(problem));
+    }
+}
+```
+
+The last argument is a caller-owned byte vector. Each call clears it,
+then reads the body in 4 KiB chunks. An error leaves it empty. The byte
+limit can range from 0 to 16 MiB. A declared length above the limit
+fails before the body is copied. Chunked replies use the same limit.
+A response with a missing final chunk or broken transport may surface
+as a transport error. The client checks the length of fixed-size replies.
+
+A successful call returns the HTTP status, including redirects and errors
+such as 404. Redirects and automatic content decoding are disabled. Each
+call uses a new direct connection with normal certificate verification.
+Use trusted URLs. No system proxy is used.
+
+## Timeouts and cancellation
+
+The timeout of 1 to 3600 seconds applies to socket I/O. A server sending
+data slowly can keep the request alive longer. For an overall deadline,
+have a separate thread call `cancel(token)` at the deadline. The
+[test client](tests/client.lm) interrupts a blocked read this way.
+
+The advanced `getWith(url, limits(seconds, bytes), ca, token, body)`
+call borrows a GLib cancellation token. In an unsafe block, allocate
+it with `newToken()` and call `freeToken(token)` exactly once after
+the request and the cancelling thread both finish. Pass 0 to omit it.
+Use an empty string for system trust or the absolute path of a trusted
+PEM file for a private certificate authority. Never disable verification.
+
+Use `errorName` to distinguish invalid arguments, cancellation, timeout,
+certificate rejection, transport errors, oversized bodies and truncation.
+The library never prints request URLs or response bodies.
+
+## Test
+
+Run `python3 network/httpclient/tests/run.py` from the repository root
+with Python 3 and OpenSSL installed. The test installs a temporary consumer,
+uses loopback servers and generates a temporary certificate. It exercises
+debug and release builds without changing the system trust store.

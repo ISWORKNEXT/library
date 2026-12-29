@@ -69,6 +69,12 @@ jobs:
           luma fmt --check network/websocket/src/main.lm network/websocket/tests/echo.lm
           /usr/bin/python3 network/websocket/tests/run.py
 
+      - name: Exercise bounded HTTP reads and cancellation
+        if: matrix.version == '0.10.11'
+        run: |
+          luma fmt --check network/httpclient/src/main.lm network/httpclient/tests/client.lm
+          python3 network/httpclient/tests/run.py
+
       - name: Install SQLite by commit and restore the lockfile
         if: matrix.version != '0.10.7'
         run: python3 database/sqlite/tests/run.py --git
