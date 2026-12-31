@@ -6,7 +6,7 @@ supports a loopback listener and asynchronous `ws://` and `wss://` clients.
 It runs on Linux x86-64 with the full Luma compiler 0.10.10 or later.
 
 The catalog release `luma install websocket@0.1.0` exchanges text
-messages. Steps 5 to 11 below describe 0.2.0. To use it, put this
+messages. Steps 5 to 12 below describe 0.2.0. To use it, put this
 checkout next to your project and run
 `luma install --path ../library/network/websocket` from the project.
 Add the native libraries listed in the example to your application
@@ -114,6 +114,10 @@ Run these operations on a single GLib main context.
     and with its percent escapes. It returns an empty string when the
     request has no query. Use it to check a token before trusting the
     peer. The message is valid only inside the callback.
+12. Listeners accept no message compression, and clients offer none.
+    libsoup applies the message limit to a compressed frame and not to
+    the message that it inflates to, so a small frame could otherwise
+    fill memory well past the limit.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)
@@ -135,5 +139,6 @@ and messages split into frames. A [fifth](tests/listen.lm) listens on
 chosen addresses and checks which ones a client can reach. A
 [sixth](tests/trust.lm) connects with a private certificate file, and a
 [seventh](tests/close.lm) sends and receives close codes and reasons.
-An [eighth](tests/query.lm) reads the query of the upgrade request.
+An [eighth](tests/query.lm) reads the query of the upgrade request, and
+a [ninth](tests/plain.lm) meets peers that offer compression.
 Add `--catalog` to run only the checks for the published 0.1.0 package.
