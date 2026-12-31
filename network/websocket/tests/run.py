@@ -98,6 +98,7 @@ async def exercise_bytes(binary, tls, cert):
 async def exercise_protocols(binary, tls, cert):
     chose = "client {0}\nserver {0}".format
     for listener, offered, expected in (("binary", "binary", chose("binary")),
+                                        ("binary", "binary,Binary", chose("binary")),
                                         ("base64,binary", "binary,base64", chose("base64")),
                                         ("binary", "", chose("none")), ("", "binary", chose("none")),
                                         ("binary", "other", "rejected")):

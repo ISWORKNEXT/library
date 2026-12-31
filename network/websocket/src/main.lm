@@ -43,7 +43,16 @@ function validProtocols(list: str): bool {
             item += 1;
         }
     }
-    return n == 0 || item > 0;
+    if (n == 0) { return true; }
+    if (item == 0) { return false; }
+    // RFC 6455 section 4.1 requires unique, case-sensitive names.
+    const names = list.split(",");
+    for (const i of 1..names.len()) {
+        for (const j of 0..i) {
+            if (names[i] == names[j]) { return false; }
+        }
+    }
+    return true;
 }
 
 // libsoup copies the list. The caller frees it with g_strfreev.
