@@ -5,7 +5,9 @@ struct Request {
     method: str,
     path: str,
     query: str,
-    body: str
+    body: str,
+    // The header lines as received, each ending in CRLF.
+    headers: str
 }
 
 struct Response {
@@ -29,6 +31,32 @@ export function notFound(): Response {
 
 export function withStatus(code: i64, response: Response): Response {
     return Response { status: code, body: response.body, isJson: response.isJson };
+}
+
+// The value of a request header, or "" if the request has none. Names
+// match in any letter case and repeated fields are joined with ", ".
+// A value with bytes outside printable ASCII also reads as "".
+export function header(req: Request, name: str): str {
+    const wanted = name.toLower();
+    const lines = req.headers.split("\r\n");
+    let found = "";
+    let seen = false;
+    for (const k of 0..lines.len()) {
+        const line = lines[k];
+        const colon = line.indexOf(":") ?? -1;
+        if (colon < 1 || line.slice(0, colon).toLower() != wanted) { continue; }
+        let from = colon + 1;
+        let to = line.len();
+        while (from < to && (line[from] == 32 || line[from] == 9)) { from += 1; }
+        while (to > from && (line[to - 1] == 32 || line[to - 1] == 9)) { to -= 1; }
+        for (const j of from..to) {
+            if ((line[j] < 32 && line[j] != 9) || line[j] > 126) { return ""; }
+        }
+        if (seen) { found = found + ", "; }
+        found = found + line.slice(from, to);
+        seen = true;
+    }
+    return found;
 }
 
 function statusLine(code: i64): str {
@@ -80,7 +108,7 @@ function reply(fd: i64, code: i64, body: str, isJson: bool, head: bool) {
 // An empty method means that there is nothing left for the handler to do.
 function reject(fd: i64, status: i64, head: bool): Request {
     if (status != 0) { reply(fd, status, statusLine(status) + "\n", false, head); }
-    return Request { method: "", path: "", query: "", body: "" };
+    return Request { method: "", path: "", query: "", body: "", headers: "" };
 }
 
 function tokenByte(c: u8): bool {
@@ -222,7 +250,8 @@ function finishRequest(fd: i64, headers: str, chunk: u8[], last: LastRead): Requ
     const q = target.indexOf("?") ?? target.len();
     let query = "";
     if (q < target.len()) { query = target.slice(q + 1, target.len()); }
-    return Request { method: method, path: target.slice(0, q), query: query, body: payload };
+    const fields = headers.slice(end + 2, headers.len() - 2);
+    return Request { method: method, path: target.slice(0, q), query: query, body: payload, headers: fields };
 }
 
 function readRequest(fd: i64, timeoutMs: i64): Request {

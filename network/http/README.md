@@ -52,6 +52,19 @@ handler receives these fields.
 | `req.query` | `"q=red%20shoes"`, or `""` if absent |
 | `req.body` | UTF-8 text for POST, otherwise `""` |
 
+Version 0.2.0 adds `header`. Import it and call `header(req, "x-token")`
+for the value of a request header, or `""` if the request has none. The
+name matches in any letter case, and spaces and tabs around the value are
+removed. Repeated fields are joined with `", "`. A value with bytes
+outside printable ASCII reads as `""`. Until the catalog lists 0.2.0,
+install it from a checkout with `luma install --path ../library/network/http`.
+
+```typescript
+if (header(req, "authorization") != "Bearer " + token) {
+    return withStatus(401, text("Unauthorized\n"));
+}
+```
+
 The path and query preserve percent escapes. Routes match the conditions
 you write. Check the method before performing any work specific to POST.
 HEAD runs the handler and returns the headers and content length without
@@ -71,7 +84,8 @@ writing a body.
 
 The server accepts one connection at a time and closes it after one response.
 Anyone on the machine can reach it. Use it with trusted local clients.
-There is no authentication, TLS, persistent connection or streaming support.
+There is no TLS, persistent connection or streaming support, and no
+authentication other than what a handler checks.
 
 - HTTP/1.0 and HTTP/1.1 requests need a path beginning with `/` and CRLF
   line endings. HTTP/1.1 requires one nonempty Host field. Headers including
@@ -91,7 +105,10 @@ There is no authentication, TLS, persistent connection or streaming support.
 Run `python3 network/http/tests/run.py` from the library checkout with
 `luma` on PATH. This installs the local package and checks debug and release
 applications through loopback sockets. The tests cover fragmentation, UTF-8,
-size limits, deadlines, startup errors and memory use on Linux.
+size limits, deadlines, startup errors and memory use on Linux. A
+[second program](tests/headers.lm) reads request headers. `--catalog`
+checks the published package and skips it.
 
-Tested on Linux x86-64, Linux ARM64 under QEMU and Windows x86-64 under
-Wine. The macOS ARM64 and x86-64 examples were cross-compiled on Linux.
+Version 0.1.0 was tested on Linux x86-64, Linux ARM64 under QEMU and
+Windows x86-64 under Wine, and its macOS ARM64 and x86-64 examples were
+cross-compiled on Linux. Request headers were tested on Linux x86-64.

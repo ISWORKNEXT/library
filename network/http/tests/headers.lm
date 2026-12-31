@@ -1,0 +1,18 @@
+import { serveWithTimeout, text, json, notFound, withStatus, header } from "http";
+import * as os from "os";
+
+// GET /header?name returns the value of that request header.
+function main() {
+    let port = 0;
+    try { port = i64.parse(os.argStr(1))?; } catch (err) { os.exit(2); }
+    const code = serveWithTimeout(port, 500, (req) => {
+        if (req.path == "/health") { return json("{\"ok\":true}\n"); }
+        if (req.path == "/header") { return text("[" + header(req, req.query) + "]"); }
+        if (req.path == "/secret") {
+            if (header(req, "Authorization") != "Bearer s3cret") { return withStatus(401, text("no\n")); }
+            return text("yes\n");
+        }
+        return notFound();
+    });
+    os.exit(code);
+}
