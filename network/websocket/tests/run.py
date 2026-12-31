@@ -121,20 +121,28 @@ async def exercise_limits(binary, tls, cert):
     def size(data):
         return f"binary {len(data)} {sum(data)}"
 
-    for limit, data in (("0", FULL), (str(len(LARGE)), LARGE)):
+    # A 256 KiB echo exceeds the default total message limit of a libsoup 3.8 server.
+    for limit, data in (("0", FULL), ("1", b"\0"), (str(len(LARGE)), LARGE), ("262144", LARGE * 4)):
         port = free_port()
         await run(binary, "local", port, f"ws://127.0.0.1:{port}/echo", limit,
                   expected=f"{size(data)}\ntext {len(data)}")
 
     received = []
+    closed = []
 
     async def peer(ws):
         received.append(await ws.recv())
+        if limit == "1":
+            pong = await ws.ping(b"p" * 125)
+            await asyncio.wait_for(pong, 5)
         await ws.send(payload)
         await ws.wait_closed()
+        if limit == "1":
+            closed.append(ws.close_code)
 
     half = LARGE[:40000]
-    cases = (("0", FULL, size(FULL)), ("0", FULL + b"\0", ""), ("0", [FULL[:4000], FULL[:4000]], ""),
+    cases = (("1", b"x", size(b"x")), ("0", FULL, size(FULL)), ("0", FULL + b"\0", ""),
+             ("0", [FULL[:4000], FULL[:4000]], ""),
              (str(len(LARGE)), LARGE, size(LARGE)), (str(len(LARGE)), LARGE + b"\0", ""),
              (str(len(LARGE)), [half, half], ""), (str(len(LARGE)), "x" * len(LARGE), f"text {len(LARGE)}"),
              (str(len(LARGE)), "x" * (len(LARGE) + 1), ""), (str(len(LARGE)), ["x" * 40000, "x" * 40000], ""))
@@ -142,6 +150,7 @@ async def exercise_limits(binary, tls, cert):
         async with websockets.serve(peer, "127.0.0.1", 0, ssl=tls, compression=None) as server:
             port = str(server.sockets[0].getsockname()[1])
             await run(binary, "remote", port, f"wss://127.0.0.1:{port}/echo", limit, cert, expected=expected)
+    assert closed == [1000], closed
     assert received == [b"\x01"] * len(cases)
     print("PASS", binary.parent.name, "default and raised limits, large frames and fragmented messages")
 

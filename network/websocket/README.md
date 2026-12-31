@@ -84,9 +84,12 @@ Run these operations on a single GLib main context.
    then accept messages up to the new limit. In the message callback,
    read them with `readTextFrom(connection, kind, bytes)` and
    `readBytesFrom(connection, kind, bytes, out)`. `readText` and
-   `readBytes` keep the 4096-byte limit. libsoup closes the transport on
-   a larger frame. libsoup 3.4 checks each frame, so it buffers a longer
-   message sent in several frames before the readers reject it.
+   `readBytes` keep the 4096-byte limit. Even a one-byte data limit
+   allows ping, pong and close frames of up to 125 bytes.
+   With libsoup 3.8 or later, the binding also sets the limit on the
+   complete incoming message. Older versions check individual frames
+   and may buffer an oversized fragmented message before the readers
+   reject it.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)
