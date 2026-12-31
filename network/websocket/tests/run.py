@@ -176,11 +176,14 @@ def has_ipv6():
 
 
 async def exercise_listeners(binary, tls, cert):
-    cases = [("0.0.0.0", "127.0.0.1", "echo ok"), ("127.0.0.2", "127.0.0.2", "echo ok"),
+    cases = [("127.0.0.1", "127.0.0.1", "echo ok"), ("127.0.0.2", "127.0.0.2", "echo ok"),
              ("127.0.0.2", "127.0.0.1", "rejected")]
     if has_ipv6():
         cases += [("::1", "[::1]", "echo ok"), ("::1", "127.0.0.1", "rejected")]
-    outside = outside_address()
+    outside = None
+    if "--external-listeners" in sys.argv:
+        cases.append(("0.0.0.0", "127.0.0.1", "echo ok"))
+        outside = outside_address()
     if outside:
         cases += [(outside, outside, "echo ok"), ("0.0.0.0", outside, "echo ok"), ("127.0.0.1", outside, "rejected")]
     for listen, connect, expected in cases:

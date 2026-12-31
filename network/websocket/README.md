@@ -111,7 +111,11 @@ for the native contracts.
 
 With Python 3, the Python `websockets` package and OpenSSL installed, run
 `python3 network/websocket/tests/run.py` from the repository root.
-The tests use loopback sockets and a temporary certificate. They exercise
+By default, tests use loopback sockets and a temporary certificate.
+Pass `--external-listeners` only on an isolated network to test binding
+all IPv4 interfaces and, when available, a non-loopback address.
+
+The tests exercise
 origin matching, certificate rejection and explicit trust, fragmented
 messages, binary data, embedded NULs and size limits. A [second program](tests/binary.lm)
 echoes binary messages between two Luma peers and exchanges them with a
