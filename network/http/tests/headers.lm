@@ -1,7 +1,8 @@
-import { serveWithTimeout, text, json, notFound, withStatus, header } from "http";
+import { serveWithTimeout, text, json, notFound, withStatus, header, withHeader } from "http";
 import * as os from "os";
 
-// GET /header?name returns the value of that request header.
+// GET /header?name returns the value of that request header. POST /reply?count
+// with a name, a line feed and a value adds that response header count times.
 function main() {
     let port = 0;
     try { port = i64.parse(os.argStr(1))?; } catch (err) { os.exit(2); }
@@ -11,6 +12,25 @@ function main() {
         if (req.path == "/secret") {
             if (header(req, "Authorization") != "Bearer s3cret") { return withStatus(401, text("no\n")); }
             return text("yes\n");
+        }
+        if (req.path == "/cors") {
+            return withHeader(withHeader(text("ok\n"), "Access-Control-Allow-Origin", "http://luma.invalid"), "Vary", "Origin");
+        }
+        if (req.path == "/created") { return withStatus(201, withHeader(json("{\"id\":1}\n"), "Location", "/items/1")); }
+        if (req.path == "/stuck") {
+            return withStatus(200, withHeader(withHeader(text("ok\n"), "Bad Name", "v"), "X-Ok", "v"));
+        }
+        if (req.method == "POST" && req.path == "/reply") {
+            const cut = req.body.indexOf("\n") ?? req.body.len();
+            let value = "";
+            if (cut < req.body.len()) { value = req.body.slice(cut + 1, req.body.len()); }
+            let count = 1;
+            try { count = i64.parse(req.query)?; } catch (err) { count = 1; }
+            let response = text("ok\n");
+            for (const i of 0..count) {
+                response = withHeader(response, req.body.slice(0, cut), value);
+            }
+            return response;
         }
         return notFound();
     });

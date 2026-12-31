@@ -79,6 +79,16 @@ writing a body.
   `return withStatus(201, json("{\"id\":42}"));`. Supported codes are
   200, 201, 202, 400, 401, 403, 404, 405, 408, 409, 411, 413, 415, 417,
   422, 429, 431, 500 and 503. Other codes produce a 500 status.
+- Version 0.2.0 adds `withHeader`. Import it to add a response header,
+  for example
+  `return withHeader(text("ok\n"), "Access-Control-Allow-Origin", origin);`.
+  Call it again for another header or to repeat a name. A name is an
+  HTTP token of up to 64 bytes and a value holds up to 4,096 bytes of
+  printable ASCII, spaces and tabs. The headers that one response adds
+  can total 8,192 bytes. The server writes `Connection`, `Content-Length`,
+  `Content-Type`, `Transfer-Encoding` and `Allow` itself. A header outside
+  these rules turns the whole response into a 500, so text from a client
+  cannot start a header line of its own.
 
 ## Request limits
 
@@ -106,9 +116,10 @@ Run `python3 network/http/tests/run.py` from the library checkout with
 `luma` on PATH. This installs the local package and checks debug and release
 applications through loopback sockets. The tests cover fragmentation, UTF-8,
 size limits, deadlines, startup errors and memory use on Linux. A
-[second program](tests/headers.lm) reads request headers. `--catalog`
-checks the published package and skips it.
+[second program](tests/headers.lm) reads request headers and adds
+response headers. `--catalog` checks the published package and skips it.
 
 Version 0.1.0 was tested on Linux x86-64, Linux ARM64 under QEMU and
 Windows x86-64 under Wine, and its macOS ARM64 and x86-64 examples were
-cross-compiled on Linux. Request headers were tested on Linux x86-64.
+cross-compiled on Linux. Request and response headers were tested on
+Linux x86-64.

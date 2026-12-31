@@ -46,7 +46,7 @@ def server(exe, port, *args):
             proc.wait(timeout=5)
 
 
-def request(port, *parts, code=200, expected=None, mime=None, pause=0.02):
+def request(port, *parts, code=200, expected=None, mime=None, pause=0.02, sent=None):
     with socket.create_connection((HOST, port), timeout=4) as sock:
         for i, part in enumerate(parts):
             if i and select([sock], [], [], pause)[0]:
@@ -72,6 +72,12 @@ def request(port, *parts, code=200, expected=None, mime=None, pause=0.02):
         assert "Content-Type" in fields and fields.get_content_type() == mime, header
     if code == 405:
         assert {m.strip() for m in fields["Allow"].split(",")} == {"GET", "HEAD", "POST"}, header
+    if sent is not None:
+        # Exactly these headers besides the four that every response has.
+        usual = {"connection", "content-type", "content-length", "allow"}
+        extra = [(name, value) for name, value in fields.items() if name.lower() not in usual]
+        assert extra == sent, (extra, sent)
+        assert header.count(b"\r\n") == 2 + len(sent), header
     return body
 
 
@@ -170,6 +176,54 @@ def echo_body(port):
     request(port, post(len(body)) + body, expected=body)
 
 
+def reply(port, name, value, count=1, ok=True):
+    """Ask for a response header count times and check what the server sent."""
+    body = name + b"\n" + value
+    head = f"POST /reply?{count} HTTP/1.1\r\nHost: local\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+    if ok:
+        pair = (name.decode(), value.decode().strip(" \t"))
+        request(port, head + body, expected=b"ok\n", sent=[pair] * count)
+    else:
+        request(port, head + body, code=500, expected=b"500 Internal Server Error\n", sent=[])
+
+
+def full_reply(port):
+    """Eight lines of 1024 bytes fill the 8192 bytes that one response may add."""
+    reply(port, b"X", b"v" * 1019, count=8)
+
+
+def exercise_replies(port):
+    refused = b"500 Internal Server Error\n"
+    get = b"GET %s HTTP/1.1\r\nHost: local\r\n\r\n"
+    cors = [("Access-Control-Allow-Origin", "http://luma.invalid"), ("Vary", "Origin")]
+    request(port, get % b"/cors", expected=b"ok\n", mime="text/plain", sent=cors)
+    request(port, get.replace(b"GET", b"HEAD") % b"/cors", expected=b"ok\n", sent=cors)
+    request(port, get % b"/created", code=201, expected=b'{"id":1}\n', mime="application/json",
+            sent=[("Location", "/items/1")])
+    request(port, get % b"/health", expected=JSON, sent=[])
+    request(port, get % b"/missing", code=404, sent=[])
+    # A refused header stays refused through a later header and a later status.
+    request(port, get % b"/stuck", code=500, expected=refused, sent=[])
+
+    reply(port, b"X-Token", b"abc")
+    reply(port, b"x", b"")
+    reply(port, b"X-Note", b"a\tb ~!@#$%^&*()_+{}|:\"<>?,./;'[]\\=-`")
+    reply(port, b"Set-Cookie", b"a=1", count=3)
+    reply(port, b"N" * 64, b"v")
+    reply(port, b"X-Long", b"v" * 4096)
+    full_reply(port)
+    reply(port, b"X", b"v" * 1020, count=8, ok=False)
+    reply(port, b"X", b"v" * 1019, count=9, ok=False)
+    reply(port, b"N" * 65, b"v", ok=False)
+    reply(port, b"X-Long", b"v" * 4097, ok=False)
+    for name in (b"", b"Bad Name", b"Bad:Name", b"X-Token:", b"X-Token\r", "X-Tokén".encode(), b"X-Token\t",
+                 b"Connection", b"content-length", b"Content-Type", b"TRANSFER-ENCODING", b"Allow"):
+        reply(port, name, b"v", ok=False)
+    for value in (b"a\r\nInjected: yes", b"a\nInjected: yes", b"a\rb", b"a\x7fb", b"a\x01b", "é".encode()):
+        reply(port, b"X-Token", value, ok=False)
+    reply(port, b"X-Token", b"abc")
+
+
 def check_memory(port, pid, probe=echo_body):
     status = Path(f"/proc/{pid}/status")
     if not status.exists():
@@ -231,8 +285,11 @@ def main():
                 port = port_number()
                 with server(app / "build" / mode / name, port, str(port)) as pid:
                     exercise_headers(port)
+                    exercise_replies(port)
                     check_memory(port, pid, last_header)
+                    check_memory(port, pid, full_reply)
                 print("PASS", mode, "request headers by name, repeated, trimmed and absent")
+                print("PASS", mode, "response headers added, repeated, kept with a status and refused")
 
         # Run the example with the installed package on a port chosen for this test.
         port = port_number()
