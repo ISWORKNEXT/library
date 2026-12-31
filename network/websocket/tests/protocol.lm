@@ -69,11 +69,14 @@ function main() {
         assert(!ws.connectAsyncWith(client, url, origin, "binary, base64", fnPtr(ready), loop));
         assert(!ws.connectAsyncWith(client, url, origin, "binary\r\nX-Extra: 1", fnPtr(ready), loop));
         assert(!ws.connectAsyncWith(client, url, origin, "bin/ary", fnPtr(ready), loop));
+        assert(!ws.connectAsyncWith(client, url, origin, "binary,binary", fnPtr(ready), loop));
+        assert(!ws.connectAsyncWith(client, url, origin, "a,b,c,b", fnPtr(ready), loop));
         let server: ptr = 0;
         if (os.argStr(1) == "local") {
             let port = 0;
             try { port = i64.parse(os.argStr(2))?; } catch (e) { os.exit(2); }
             assert(ws.listenLocalWith(port, "/echo", origin, "binary base64", fnPtr(accepted), loop) == 0);
+            assert(ws.listenLocalWith(port, "/echo", origin, "a,b,a", fnPtr(accepted), loop) == 0);
             server = ws.listenLocalWith(port, "/echo", origin, os.argStr(4), fnPtr(accepted), loop);
             assert(server != 0);
         }
