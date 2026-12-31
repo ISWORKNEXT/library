@@ -72,7 +72,8 @@ Run these operations on a single GLib main context.
 6. To negotiate a subprotocol, call `listenLocalWith(port, path, origin,
    protocols, callback, data)` and `connectAsyncWith(session, url, origin,
    protocols, callback, data)`. Pass a comma-separated list without spaces,
-   such as `"binary,base64"`, of up to 256 bytes. An invalid list returns
+   such as `"binary,base64"`, of up to 256 bytes. Names are case-sensitive
+   and must be unique. An invalid list returns
    zero or false. The listener selects its first entry that the client
    offers and rejects a client whose offers all differ. A client that
    offers nothing still connects. The client fails if the server selects
@@ -85,9 +86,12 @@ Run these operations on a single GLib main context.
    then accept messages up to the new limit. In the message callback,
    read them with `readTextFrom(connection, kind, bytes)` and
    `readBytesFrom(connection, kind, bytes, out)`. `readText` and
-   `readBytes` keep the 4096-byte limit. libsoup closes the transport on
-   a larger frame. libsoup 3.4 checks each frame, so it buffers a longer
-   message sent in several frames before the readers reject it.
+   `readBytes` keep the 4096-byte limit. Even a one-byte data limit
+   allows ping, pong and close frames of up to 125 bytes.
+   With libsoup 3.8 or later, the binding also sets the limit on the
+   complete incoming message. Older versions check individual frames
+   and may buffer an oversized fragmented message before the readers
+   reject it.
 8. To accept connections from other hosts, create a server with
    `newServer(path, origin, protocols, callback, data)` and call
    `listenOn(server, address, port)`. The arguments of `newServer` have
