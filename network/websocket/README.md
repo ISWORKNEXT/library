@@ -6,8 +6,8 @@ supports a loopback listener and asynchronous `ws://` and `wss://` clients.
 It runs on Linux x86-64 with the full Luma compiler 0.10.10 or later.
 
 The catalog release `luma install websocket@0.1.0` exchanges text
-messages. For binary messages and subprotocols in 0.2.0, put this
-checkout next to your project and run
+messages. For binary messages, subprotocols and a larger message limit
+in 0.2.0, put this checkout next to your project and run
 `luma install --path ../library/network/websocket` from the project. Add the native libraries listed in the example to your
 application manifest.
 
@@ -78,6 +78,15 @@ Run these operations on a single GLib main context.
    a name outside the list and still connects if the server selects none.
    `protocol(connection)` returns an owned copy of the selected name or
    an empty string. Check it before exchanging messages.
+7. Each connection limits messages in both directions to 4096 bytes.
+   `setLimit(connection, bytes)` changes that to between 1 and 16777216
+   bytes and returns false for another value. `sendText` and `sendBytes`
+   then accept messages up to the new limit. In the message callback,
+   read them with `readTextFrom(connection, kind, bytes)` and
+   `readBytesFrom(connection, kind, bytes, out)`. `readText` and
+   `readBytes` keep the 4096-byte limit. libsoup closes the transport on
+   a larger frame. libsoup 3.4 checks each frame, so it buffers a longer
+   message sent in several frames before the readers reject it.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)
@@ -93,5 +102,7 @@ origin matching, certificate rejection and explicit trust, fragmented
 messages, binary data, embedded NULs and size limits. A [second program](tests/binary.lm)
 echoes binary messages between two Luma peers and exchanges them with a
 Python peer over TLS. A [third](tests/protocol.lm) checks subprotocol
-selection with both kinds of peer. Add `--catalog` to run only the
-checks for the published 0.1.0 package.
+selection with both kinds of peer. A [fourth](tests/limit.lm) exchanges
+messages at the default and a raised limit, including oversized frames
+and messages split into frames. Add `--catalog` to run only the checks
+for the published 0.1.0 package.

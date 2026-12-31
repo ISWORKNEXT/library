@@ -1,0 +1,136 @@
+import * as ws from "websocket";
+import * as os from "os";
+
+extern "C" function g_tls_file_database_new(path: str, error: ptr): ptr;
+extern "C" function soup_session_set_tls_database(session: ptr, db: ptr);
+extern "C" function g_main_loop_new(context: ptr, running: i32): ptr;
+extern "C" function g_main_loop_run(loop: ptr);
+extern "C" function g_main_loop_quit(loop: ptr);
+extern "C" function g_main_loop_unref(loop: ptr);
+
+// Zero keeps the 4096-byte default.
+function wanted(): i64 {
+    let limit = 0;
+    try { limit = i64.parse(os.argStr(4))?; } catch (e) { os.exit(2); }
+    return limit;
+}
+
+unsafe function configure(connection: ptr): i64 {
+    assert(!ws.setLimit(connection, 0));
+    assert(!ws.setLimit(connection, 16777217));
+    assert(!ws.setLimit(0, 4096));
+    const limit = wanted();
+    if (limit == 0) { return 4096; }
+    assert(ws.setLimit(connection, limit));
+    return limit;
+}
+
+export "C" function onClosed(connection: ptr, loop: ptr) {
+    unsafe { ws.release(connection); }
+}
+
+export "C" function echo(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {
+    unsafe {
+        let data = Vec<u8>.new();
+        if (ws.readBytesFrom(connection, kind, bytes, data)) {
+            if (!ws.sendBytes(connection, data)) { ws.closeSocket(connection); }
+            return;
+        }
+        const text = ws.readTextFrom(connection, kind, bytes);
+        if (!ws.sendText(connection, text)) { ws.closeSocket(connection); }
+    }
+}
+
+// Store the limit before watch to show that watch keeps it.
+export "C" function accepted(server: ptr, message: ptr, path: str, connection: ptr, loop: ptr) {
+    unsafe {
+        configure(connection);
+        ws.watch(ws.retain(connection), fnPtr(echo), fnPtr(onClosed), loop);
+    }
+}
+
+// A local run answers a binary message with text of the same size.
+export "C" function reply(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {
+    unsafe {
+        let data = Vec<u8>.new();
+        if (ws.readBytesFrom(connection, kind, bytes, data)) {
+            const n = data.len();
+            let sum = 0;
+            for (const b of data) { sum += b as i64; }
+            if (n > 4096) { assert(!ws.readBytes(kind, bytes, data)); }
+            println("binary " + n.toString() + " " + sum.toString());
+            if (os.argStr(1) != "local") {
+                ws.closeSocket(connection);
+                return;
+            }
+            let text = StringBuilder.new();
+            for (const i of 0..n) { text.appendByte(120); }
+            assert(ws.sendText(connection, text.toString()));
+            text.appendByte(120);
+            assert(!ws.sendText(connection, text.toString()));
+            return;
+        }
+        const text = ws.readTextFrom(connection, kind, bytes);
+        if (text != "") {
+            if (text.len() > 4096) { assert(ws.readText(kind, bytes) == ""); }
+            println("text " + text.len().toString());
+        }
+        ws.closeSocket(connection);
+    }
+}
+
+export "C" function done(connection: ptr, loop: ptr) {
+    unsafe {
+        ws.release(connection);
+        g_main_loop_quit(loop);
+    }
+}
+
+export "C" function ready(session: ptr, result: ptr, loop: ptr) {
+    unsafe {
+        const connection = ws.finish(session, result);
+        if (connection == 0) {
+            println("rejected");
+            g_main_loop_quit(loop);
+            return;
+        }
+        ws.watch(connection, fnPtr(reply), fnPtr(done), loop);
+        const limit = configure(connection);
+        let data = Vec<u8>.new();
+        data.push(1);
+        if (os.argStr(1) == "local") {
+            data.clear();
+            for (const i of 0..limit) { data.push((i % 256) as u8); }
+        }
+        assert(ws.sendBytes(connection, data));
+        while (data.len() <= limit) { data.push(0); }
+        assert(!ws.sendBytes(connection, data));
+    }
+}
+
+function main() {
+    unsafe {
+        const loop = g_main_loop_new(0, 0);
+        const client = ws.newSession();
+        assert(client != 0);
+        const origin = "http://luma.invalid";
+        let server: ptr = 0;
+        if (os.argStr(1) == "local") {
+            let port = 0;
+            try { port = i64.parse(os.argStr(2))?; } catch (e) { os.exit(2); }
+            server = ws.listenLocal(port, "/echo", origin, fnPtr(accepted), loop);
+            assert(server != 0);
+        }
+        if (os.argc() == 6) {
+            const db = g_tls_file_database_new(os.argStr(5), 0);
+            assert(db != 0);
+            soup_session_set_tls_database(client, db);
+            ws.release(db);
+        }
+        assert(ws.connectAsync(client, os.argStr(3), origin, fnPtr(ready), loop));
+        g_main_loop_run(loop);
+        ws.release(server);
+        ws.release(client);
+        g_main_loop_unref(loop);
+    }
+}

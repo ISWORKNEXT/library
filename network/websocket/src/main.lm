@@ -19,6 +19,8 @@ extern "C" function soup_websocket_connection_close(connection: ptr, code: u16, 
 extern "C" function g_signal_connect_data(obj: ptr, signal: str, cb: ptr, data: ptr, destroy: ptr, flags: i32): u64;
 extern "C" function g_object_ref(obj: ptr): ptr;
 extern "C" function g_object_unref(obj: ptr);
+extern "C" function g_object_set_data(obj: ptr, key: str, data: ptr);
+extern "C" function g_object_get_data(obj: ptr, key: str): ptr;
 extern "C" function g_bytes_get_data(bytes: ptr, size: ptr): str;
 extern "C" function g_bytes_get_size(bytes: ptr): u64;
 extern "C" function g_bytes_get_region(bytes: ptr, element: u64, offset: u64, count: u64): ptr;
@@ -117,39 +119,78 @@ export unsafe function release(obj: ptr) {
     if (obj != 0) { g_object_unref(obj); }
 }
 
+// One limit covers messages in both directions on a connection. It is
+// 4096 bytes until setLimit stores another value on the connection.
+unsafe function limitOf(connection: ptr): i64 {
+    const stored = g_object_get_data(connection, "luma-websocket-limit");
+    if (stored == 0) { return 4096; }
+    return stored;
+}
+
+// libsoup closes the transport on a larger frame. It checks each frame,
+// so the readers also check the size of a message sent in several frames.
+export unsafe function setLimit(connection: ptr, bytes: i64): bool {
+    if (connection == 0 || bytes < 1 || bytes > 16777216) { return false; }
+    g_object_set_data(connection, "luma-websocket-limit", bytes);
+    soup_websocket_connection_set_max_incoming_payload_size(connection, bytes as u64);
+    return true;
+}
+
 export unsafe function watch(connection: ptr, message: ptr, closed: ptr, data: ptr) {
-    soup_websocket_connection_set_max_incoming_payload_size(connection, 4096);
+    soup_websocket_connection_set_max_incoming_payload_size(connection, limitOf(connection) as u64);
     g_signal_connect_data(connection, "message", message, data, 0, 0);
     g_signal_connect_data(connection, "closed", closed, data, 0, 0);
 }
 
-function valid(text: str): bool {
+function valid(text: str, limit: i64): bool {
     const n = text.len();
-    if (n == 0 || n > 4096) { return false; }
+    if (n == 0 || n > limit) { return false; }
     unsafe { return g_utf8_validate(text, n, 0) != 0; }
 }
 
 // libsoup terminates message data with a NUL outside the byte count.
 // Return a borrowed string for this callback only. Reject embedded NULs.
-export unsafe function readText(kind: i32, bytes: ptr): str {
+unsafe function textWithin(kind: i32, bytes: ptr, limit: i64): str {
     if (kind != 1 || bytes == 0) { return ""; }
     let n: i64 = 0;
     const text = g_bytes_get_data(bytes, addrOf(n));
-    if (n < 1 || n > 4096 || text.len() != n || !valid(text)) { return ""; }
+    if (n < 1 || n > limit || text.len() != n || !valid(text, limit)) { return ""; }
     return text;
+}
+
+export unsafe function readText(kind: i32, bytes: ptr): str {
+    return textWithin(kind, bytes, 4096);
+}
+
+// Read up to the limit of the connection that received the message.
+export unsafe function readTextFrom(connection: ptr, kind: i32, bytes: ptr): str {
+    if (connection == 0) { return ""; }
+    return textWithin(kind, bytes, limitOf(connection));
 }
 
 // Copy a binary message into caller-owned storage. The payload can be
 // empty or contain NULs. A false result leaves the vector empty.
-export unsafe function readBytes(kind: i32, bytes: ptr, mut out: Vec<u8>): bool {
+unsafe function bytesWithin(kind: i32, bytes: ptr, limit: i64, mut out: Vec<u8>): bool {
     out.clear();
     if (kind != 2 || bytes == 0) { return false; }
     const n = g_bytes_get_size(bytes) as i64;
-    if (n > 4096) { return false; }
+    if (n > limit) { return false; }
     const data = g_bytes_get_region(bytes, 1, 0, n as u64);
     if (data == 0) { return n == 0; }
     for (const i of 0..n) { out.push(memRead8(data + i)); }
     return true;
+}
+
+export unsafe function readBytes(kind: i32, bytes: ptr, mut out: Vec<u8>): bool {
+    return bytesWithin(kind, bytes, 4096, out);
+}
+
+export unsafe function readBytesFrom(connection: ptr, kind: i32, bytes: ptr, mut out: Vec<u8>): bool {
+    if (connection == 0) {
+        out.clear();
+        return false;
+    }
+    return bytesWithin(kind, bytes, limitOf(connection), out);
 }
 
 // Return an owned copy of the selected subprotocol, or "" if none was.
@@ -170,7 +211,7 @@ export unsafe function isOpen(connection: ptr): bool {
 }
 
 export unsafe function sendText(connection: ptr, text: str): bool {
-    if (!isOpen(connection) || !valid(text)) { return false; }
+    if (!isOpen(connection) || !valid(text, limitOf(connection))) { return false; }
     soup_websocket_connection_send_text(connection, text);
     return true;
 }
@@ -178,7 +219,7 @@ export unsafe function sendText(connection: ptr, text: str): bool {
 // libsoup copies the payload before this call returns.
 export unsafe function sendBytes(connection: ptr, data: readonly u8[]): bool {
     const n = data.len();
-    if (!isOpen(connection) || n > 4096) { return false; }
+    if (!isOpen(connection) || n > limitOf(connection)) { return false; }
     if (n == 0) {
         soup_websocket_connection_send_binary(connection, 0, 0);
     } else {

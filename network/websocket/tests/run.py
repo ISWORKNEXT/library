@@ -16,6 +16,7 @@ ORIGIN = "http://luma.invalid"
 TEXT = "สวัสดี 🌙"
 FIRST = bytes([0, 255, 0, 7])
 FULL = bytes(range(256)) * 16
+LARGE = bytes(range(256)) * 256
 PACKAGE = Path(__file__).resolve().parents[1]
 MODES = (("debug", []), ("release", ["--release"]))
 
@@ -116,6 +117,35 @@ async def exercise_protocols(binary, tls, cert):
     print("PASS", binary.parent.name, "subprotocol selection, listener order, no match and invalid lists")
 
 
+async def exercise_limits(binary, tls, cert):
+    def size(data):
+        return f"binary {len(data)} {sum(data)}"
+
+    for limit, data in (("0", FULL), (str(len(LARGE)), LARGE)):
+        port = free_port()
+        await run(binary, "local", port, f"ws://127.0.0.1:{port}/echo", limit,
+                  expected=f"{size(data)}\ntext {len(data)}")
+
+    received = []
+
+    async def peer(ws):
+        received.append(await ws.recv())
+        await ws.send(payload)
+        await ws.wait_closed()
+
+    half = LARGE[:40000]
+    cases = (("0", FULL, size(FULL)), ("0", FULL + b"\0", ""), ("0", [FULL[:4000], FULL[:4000]], ""),
+             (str(len(LARGE)), LARGE, size(LARGE)), (str(len(LARGE)), LARGE + b"\0", ""),
+             (str(len(LARGE)), [half, half], ""), (str(len(LARGE)), "x" * len(LARGE), f"text {len(LARGE)}"),
+             (str(len(LARGE)), "x" * (len(LARGE) + 1), ""), (str(len(LARGE)), ["x" * 40000, "x" * 40000], ""))
+    for limit, payload, expected in cases:
+        async with websockets.serve(peer, "127.0.0.1", 0, ssl=tls, compression=None) as server:
+            port = str(server.sockets[0].getsockname()[1])
+            await run(binary, "remote", port, f"wss://127.0.0.1:{port}/echo", limit, cert, expected=expected)
+    assert received == [b"\x01"] * len(cases)
+    print("PASS", binary.parent.name, "default and raised limits, large frames and fragmented messages")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "src").mkdir()
@@ -137,9 +167,10 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
     for mode, flags in MODES:
         subprocess.run(["luma", "build", *flags], cwd=root, check=True)
         asyncio.run(exercise(root / "build" / mode / "echo", tls, cert))
-    # The published 0.1.0 catalog package has no binary messages or subprotocols.
+    # The published 0.1.0 catalog package has only the text calls.
     if "--catalog" not in sys.argv:
-        for source, scenario in (("binary.lm", exercise_bytes), ("protocol.lm", exercise_protocols)):
+        for source, scenario in (("binary.lm", exercise_bytes), ("protocol.lm", exercise_protocols),
+                                 ("limit.lm", exercise_limits)):
             shutil.copy(PACKAGE / "tests" / source, root / "src/main.lm")
             for mode, flags in MODES:
                 subprocess.run(["luma", "build", *flags], cwd=root, check=True)
