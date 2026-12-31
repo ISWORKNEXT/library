@@ -114,10 +114,11 @@ Run these operations on a single GLib main context.
     if its close frame held none. `closeReason(connection)` returns an
     owned copy of the peer's reason.
 11. Inside the server callback, `requestQuery(message)` returns an owned
-    copy of the query in the upgrade request, without the question mark
-    and with its percent escapes. It returns an empty string when the
-    request has no query. Use it to check a token before trusting the
-    peer. The message is valid only inside the callback.
+    copy of the query from the request URI, without the question mark.
+    GLib normalizes the query. For example, `?q=%61%2f` becomes `q=a%2F`.
+    Use a different source if you need the exact bytes sent by the peer.
+    A missing query returns an empty string. The request message is
+    valid only inside the callback.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)

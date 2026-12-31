@@ -274,9 +274,8 @@ unsafe function copied(from: ptr): str {
     return text.toString();
 }
 
-// Return an owned copy of the query in the upgrade request, without the
-// question mark and with its percent escapes. Call it inside the server
-// callback, where the message is valid.
+// Copy the normalized query from the request URI during the server
+// callback. GLib may decode unreserved characters and uppercase escapes.
 export unsafe function requestQuery(message: ptr): str {
     if (message == 0) { return ""; }
     const uri = soup_server_message_get_uri(message);

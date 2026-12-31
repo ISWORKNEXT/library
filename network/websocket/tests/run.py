@@ -201,6 +201,7 @@ async def exercise_closes(binary, tls, cert):
 
 async def exercise_queries(binary, tls, cert):
     for sent, read in (("?token=abc%20d&x=1", "token=abc%20d&x=1"), ("", ""), ("?", ""), ("?a=b?c=/d", "a=b?c=/d"),
+                       ("?q=%61%62%63%20d&x=%2f%2E%7E", "q=abc%20d&x=%2F.~"),
                        ("?q=%E0%B8%AA", "q=%E0%B8%AA"), ("?" + "k=v&" * 500, "k=v&" * 500)):
         port = free_port()
         await run(binary, port, f"ws://127.0.0.1:{port}/echo{sent}", expected=f"query [{read}]")
