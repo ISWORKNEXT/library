@@ -95,6 +95,28 @@ async def exercise_bytes(binary, tls, cert):
     print("PASS", binary.parent.name, "binary echo, empty and full messages, size limit and text frames")
 
 
+async def exercise_protocols(binary, tls, cert):
+    chose = "client {0}\nserver {0}".format
+    for listener, offered, expected in (("binary", "binary", chose("binary")),
+                                        ("binary", "binary,Binary", chose("binary")),
+                                        ("base64,binary", "binary,base64", chose("base64")),
+                                        ("binary", "", chose("none")), ("", "binary", chose("none")),
+                                        ("binary", "other", "rejected")):
+        port = free_port()
+        await run(binary, "local", port, f"ws://127.0.0.1:{port}/echo", listener, offered, expected=expected)
+
+    async def peer(ws):
+        await ws.send(f"server {ws.subprotocol or 'none'}")
+        await ws.wait_closed()
+
+    for supported, expected in ((["base64", "binary"], chose("binary")), (None, chose("none"))):
+        async with websockets.serve(peer, "127.0.0.1", 0, ssl=tls, compression=None,
+                                    subprotocols=supported) as server:
+            port = str(server.sockets[0].getsockname()[1])
+            await run(binary, "remote", port, f"wss://127.0.0.1:{port}/echo", "", "binary", cert, expected=expected)
+    print("PASS", binary.parent.name, "subprotocol selection, listener order, no match and invalid lists")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "src").mkdir()
@@ -116,9 +138,10 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
     for mode, flags in MODES:
         subprocess.run(["luma", "build", *flags], cwd=root, check=True)
         asyncio.run(exercise(root / "build" / mode / "echo", tls, cert))
-    # The published 0.1.0 catalog package has no binary messages.
+    # The published 0.1.0 catalog package has no binary messages or subprotocols.
     if "--catalog" not in sys.argv:
-        shutil.copy(PACKAGE / "tests/binary.lm", root / "src/main.lm")
-        for mode, flags in MODES:
-            subprocess.run(["luma", "build", *flags], cwd=root, check=True)
-            asyncio.run(exercise_bytes(root / "build" / mode / "echo", tls, cert))
+        for source, scenario in (("binary.lm", exercise_bytes), ("protocol.lm", exercise_protocols)):
+            shutil.copy(PACKAGE / "tests" / source, root / "src/main.lm")
+            for mode, flags in MODES:
+                subprocess.run(["luma", "build", *flags], cwd=root, check=True)
+                asyncio.run(scenario(root / "build" / mode / "echo", tls, cert))

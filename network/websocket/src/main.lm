@@ -12,6 +12,7 @@ extern "C" function soup_session_websocket_connect_async(session: ptr, message: 
 extern "C" function soup_session_websocket_connect_finish(session: ptr, result: ptr, error: ptr): ptr;
 extern "C" function soup_websocket_connection_set_max_incoming_payload_size(connection: ptr, size: u64);
 extern "C" function soup_websocket_connection_get_state(connection: ptr): i32;
+extern "C" function soup_websocket_connection_get_protocol(connection: ptr): ptr;
 extern "C" function soup_websocket_connection_send_text(connection: ptr, text: str);
 extern "C" function soup_websocket_connection_send_binary(connection: ptr, data: ptr, length: u64);
 extern "C" function soup_websocket_connection_close(connection: ptr, code: u16, reason: ptr);
@@ -22,19 +23,64 @@ extern "C" function g_bytes_get_data(bytes: ptr, size: ptr): str;
 extern "C" function g_bytes_get_size(bytes: ptr): u64;
 extern "C" function g_bytes_get_region(bytes: ptr, element: u64, offset: u64, count: u64): ptr;
 extern "C" function g_utf8_validate(text: str, length: i64, end: ptr): i32;
+extern "C" function g_strsplit(text: str, delimiter: str, max: i32): ptr;
+extern "C" function g_strfreev(list: ptr);
+
+// A subprotocol list is empty or holds comma-separated HTTP tokens such
+// as "binary,base64". Reject spaces, separators and control bytes.
+function validProtocols(list: str): bool {
+    const n = list.len();
+    if (n > 256) { return false; }
+    let item = 0;
+    for (const i of 0..n) {
+        const c = list[i];
+        if (c == 44) {
+            if (item == 0) { return false; }
+            item = 0;
+        } else {
+            if (c < 33 || c > 126 || c == 34 || c == 40 || c == 41 || c == 47) { return false; }
+            if ((c >= 58 && c <= 64) || (c >= 91 && c <= 93) || c == 123 || c == 125) { return false; }
+            item += 1;
+        }
+    }
+    if (n == 0) { return true; }
+    if (item == 0) { return false; }
+    // RFC 6455 section 4.1 requires unique, case-sensitive names.
+    const names = list.split(",");
+    for (const i of 1..names.len()) {
+        for (const j of 0..i) {
+            if (names[i] == names[j]) { return false; }
+        }
+    }
+    return true;
+}
+
+// libsoup copies the list. The caller frees it with g_strfreev.
+unsafe function split(protocols: str): ptr {
+    if (protocols == "") { return 0; }
+    return g_strsplit(protocols, ",", -1);
+}
 
 // Accept upgrades on IPv4 loopback. The path is a prefix in libsoup.
 // The callback gets (server, message, path, borrowed connection, data).
-export unsafe function listenLocal(port: i64, path: str, origin: str, cb: ptr, data: ptr): ptr {
+// The first listed subprotocol that the client offers is selected.
+export unsafe function listenLocalWith(port: i64, path: str, origin: str, protocols: str, cb: ptr, data: ptr): ptr {
     if (port < 1 || port > 65535 || !path.startsWith("/") || origin == "" || cb == 0) { return 0; }
+    if (!validProtocols(protocols)) { return 0; }
     const server = soup_server_new(0);
     if (server == 0) { return 0; }
-    soup_server_add_websocket_handler(server, path, origin, 0, cb, data, 0);
+    const list = split(protocols);
+    soup_server_add_websocket_handler(server, path, origin, list, cb, data, 0);
+    g_strfreev(list);
     if (soup_server_listen_local(server, port as u32, 2, 0) == 0) {
         g_object_unref(server);
         return 0;
     }
     return server;
+}
+
+export unsafe function listenLocal(port: i64, path: str, origin: str, cb: ptr, data: ptr): ptr {
+    return listenLocalWith(port, path, origin, "", cb, data);
 }
 
 // Use direct connections, including when the desktop has an HTTP proxy.
@@ -48,16 +94,23 @@ export unsafe function newSession(): ptr {
 }
 
 // The callback gets (session, result, data). A false return means it will
-// never run. Disallow redirects during the upgrade.
-export unsafe function connectAsync(session: ptr, url: str, origin: str, cb: ptr, data: ptr): bool {
-    if (session == 0 || cb == 0 || origin == "") { return false; }
+// never run. Disallow redirects during the upgrade. The connection fails
+// if the server selects a subprotocol outside the offered list.
+export unsafe function connectAsyncWith(session: ptr, url: str, origin: str, protocols: str, cb: ptr, data: ptr): bool {
+    if (session == 0 || cb == 0 || origin == "" || !validProtocols(protocols)) { return false; }
     if (!url.startsWith("ws://") && !url.startsWith("wss://")) { return false; }
     const message = soup_message_new("GET", url);
     if (message == 0) { return false; }
     soup_message_set_flags(message, 2);
-    soup_session_websocket_connect_async(session, message, origin, 0, 0, 0, cb, data);
+    const list = split(protocols);
+    soup_session_websocket_connect_async(session, message, origin, list, 0, 0, cb, data);
+    g_strfreev(list);
     g_object_unref(message);
     return true;
+}
+
+export unsafe function connectAsync(session: ptr, url: str, origin: str, cb: ptr, data: ptr): bool {
+    return connectAsyncWith(session, url, origin, "", cb, data);
 }
 
 // The caller owns one reference to a successful connection.
@@ -106,6 +159,19 @@ export unsafe function readBytes(kind: i32, bytes: ptr, mut out: Vec<u8>): bool 
     if (data == 0) { return n == 0; }
     for (const i of 0..n) { out.push(memRead8(data + i)); }
     return true;
+}
+
+// Return an owned copy of the selected subprotocol, or "" if none was.
+export unsafe function protocol(connection: ptr): str {
+    let text = StringBuilder.new();
+    if (connection == 0) { return text.toString(); }
+    let at = soup_websocket_connection_get_protocol(connection);
+    if (at == 0) { return text.toString(); }
+    while (memRead8(at) != 0) {
+        text.appendByte(memRead8(at));
+        at += 1;
+    }
+    return text.toString();
 }
 
 export unsafe function isOpen(connection: ptr): bool {
