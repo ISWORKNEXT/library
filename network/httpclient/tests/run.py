@@ -37,6 +37,15 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass  # The client should have hit its total deadline.
             return
+        if self.path == "/headers":
+            token = self.headers.get_all("X-Token") or []
+            body = f"token={token} other={self.headers.get('X-Other')} host={self.headers.get('Host')}".encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in ("/chunked", "/oversize"):
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -139,3 +148,23 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
                 elapsed = time.monotonic() - start
                 assert 0.20 <= elapsed < 1.5, (path, elapsed)
             print("PASS", mode, "total deadline on stalled headers and a trickling body")
+
+        # The published 0.2.0 catalog package has no request headers.
+        if "--catalog" not in sys.argv:
+            shutil.copy(PACKAGE / "tests/headers.lm", root / "src/main.lm")
+            for mode, flags in MODES:
+                subprocess.run(["luma", "build", *flags], cwd=root, check=True)
+                binary = root / "build" / mode / "fetch"
+                host = plain.removeprefix("http://")
+                for sent, token, other in (((), [], None), (("X-Token", "abc 123"), ["abc 123"], None),
+                                           (("x-token", "one", "X-Other", "", "X-Token", "two"), ["two"], ""),
+                                           (("X-Other", "a\tb", "X-Token", "~!#$%&'*+-.^_`|"), ["~!#$%&'*+-.^_`|"], "a\tb")):
+                    check(binary, plain + "/headers", f"200 token={token} other={other} host={host}", *sent)
+                check(binary, secure + "/headers", "certificate", "X-Token", "abc")
+                for name, value in (("", "v"), ("X Token", "v"), ("X-Token:", "v"), ("X-Token", "a\r\nX-Other: b"),
+                                    ("X-Token", "a\nb"), ("X-Token", "caf\u00e9"), ("X-Token", "v" * 4097),
+                                    ("N" * 65, "v"), ("Host", "other.invalid"), ("connection", "keep-alive"),
+                                    ("Content-Length", "5"), ("Transfer-Encoding", "chunked")):
+                    check(binary, plain + "/headers", "invalid", "X-Other", "kept", name, value)
+                    check(binary, plain + "/headers", "invalid", name, value, "X-Other", "added later")
+                print("PASS", mode, "request headers sent, replaced and refused when invalid")

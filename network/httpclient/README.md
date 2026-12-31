@@ -1,15 +1,16 @@
 # HTTP GET for Luma
 
-Use this synchronous client in a script or on a worker thread. Version 0.2.0
+Use this synchronous client in a script or on a worker thread. Version 0.3.0
 supports Linux x86-64 with the full Luma 0.10.11 compiler or later. Install a C linker,
 libsoup 3 and a GIO TLS backend. On Ubuntu install `build-essential`,
 `libsoup-3.0-dev` and `glib-networking`.
 
 ## Read a response
 
-Run `luma install httpclient@0.2.0` in your project. To work on a
-sibling checkout of the library, use
-`luma install --path ../library/network/httpclient`.
+For 0.3.0, put this checkout next to your project and run
+`luma install --path ../library/network/httpclient` from the project.
+The catalog release `luma install httpclient@0.2.0` sends no request
+headers of your own.
 
 Add these native libraries to `luma.toml`.
 
@@ -48,6 +49,24 @@ A successful call returns the HTTP status, including redirects and errors
 such as 404. Redirects and automatic content decoding are disabled. Each
 call uses a new direct connection with normal certificate verification.
 Use trusted URLs. No system proxy is used.
+
+## Request headers
+
+Add headers to the limits before the call. This sends a token with the
+request from the example.
+
+```ts
+const policy = client.withHeader(client.limits(3, 65536), "X-Token", "secret");
+client.getWithin("http://127.0.0.1:8080/health", policy, 5000, body)
+```
+
+`withHeader(policy, name, value)` returns a new policy and works with
+`getWith` and `getWithin`. A later value for the same name replaces an
+earlier one. The name is an HTTP token of up to 64 bytes. The value
+holds up to 4096 bytes of printable ASCII, spaces and tabs. `Host`,
+`Connection`, `Content-Length` and `Transfer-Encoding` stay with
+libsoup. An invalid header makes each request with that policy return
+`invalid` without connecting. The library never prints header values.
 
 ## Timeouts and cancellation
 
@@ -91,4 +110,6 @@ uses loopback servers and generates a temporary certificate. It exercises
 debug and release builds without changing the system trust store.
 The [deadline tests](tests/deadline.lm) include a server that never replies
 during the deadline and one that sends a byte every 50 milliseconds.
-Use `--catalog` to test the published package and locked offline install.
+The [header tests](tests/headers.lm) send, replace and refuse request
+headers. Use `--catalog` to test the published 0.2.0 package and locked
+offline install without them.
