@@ -6,9 +6,9 @@ supports a loopback listener and asynchronous `ws://` and `wss://` clients.
 It runs on Linux x86-64 with the full Luma compiler 0.10.10 or later.
 
 The catalog release `luma install websocket@0.1.0` exchanges text
-messages. For binary messages in 0.2.0, put this checkout next to your
-project and run `luma install --path ../library/network/websocket` from
-the project. Add the native libraries listed in the example to your
+messages. For binary messages and subprotocols in 0.2.0, put this
+checkout next to your project and run
+`luma install --path ../library/network/websocket` from the project. Add the native libraries listed in the example to your
 application manifest.
 
 ## Build the echo example
@@ -68,6 +68,16 @@ Run these operations on a single GLib main context.
    4096 bytes as one binary message. Its result has the same meaning as
    for `sendText`. Incoming binary messages share the 4096-byte limit.
    Reading them needs GLib 2.70 or later.
+6. To negotiate a subprotocol, call `listenLocalWith(port, path, origin,
+   protocols, callback, data)` and `connectAsyncWith(session, url, origin,
+   protocols, callback, data)`. Pass a comma-separated list without spaces,
+   such as `"binary,base64"`, of up to 256 bytes. An invalid list returns
+   zero or false. The listener selects its first entry that the client
+   offers and rejects a client whose offers all differ. A client that
+   offers nothing still connects. The client fails if the server selects
+   a name outside the list and still connects if the server selects none.
+   `protocol(connection)` returns an owned copy of the selected name or
+   an empty string. Check it before exchanging messages.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)
@@ -82,5 +92,6 @@ The tests use loopback sockets and a temporary certificate. They exercise
 origin matching, certificate rejection and explicit trust, fragmented
 messages, binary data, embedded NULs and size limits. A [second program](tests/binary.lm)
 echoes binary messages between two Luma peers and exchanges them with a
-Python peer over TLS. Add `--catalog` to run only the checks for the
-published 0.1.0 package.
+Python peer over TLS. A [third](tests/protocol.lm) checks subprotocol
+selection with both kinds of peer. Add `--catalog` to run only the
+checks for the published 0.1.0 package.

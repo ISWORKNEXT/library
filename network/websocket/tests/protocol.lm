@@ -1,0 +1,92 @@
+import * as ws from "websocket";
+import * as os from "os";
+
+extern "C" function g_tls_file_database_new(path: str, error: ptr): ptr;
+extern "C" function soup_session_set_tls_database(session: ptr, db: ptr);
+extern "C" function g_main_loop_new(context: ptr, running: i32): ptr;
+extern "C" function g_main_loop_run(loop: ptr);
+extern "C" function g_main_loop_quit(loop: ptr);
+extern "C" function g_main_loop_unref(loop: ptr);
+
+unsafe function selected(connection: ptr): str {
+    const name = ws.protocol(connection);
+    if (name == "") { return "none"; }
+    return name;
+}
+
+export "C" function onClosed(connection: ptr, loop: ptr) {
+    unsafe { ws.release(connection); }
+}
+
+export "C" function ignore(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {}
+
+// Tell the client which subprotocol the listener selected.
+export "C" function accepted(server: ptr, message: ptr, path: str, connection: ptr, loop: ptr) {
+    unsafe {
+        ws.watch(ws.retain(connection), fnPtr(ignore), fnPtr(onClosed), loop);
+        assert(ws.sendText(connection, "server " + selected(connection)));
+    }
+}
+
+export "C" function reply(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {
+    unsafe {
+        println(ws.readText(kind, bytes));
+        ws.closeSocket(connection);
+    }
+}
+
+export "C" function done(connection: ptr, loop: ptr) {
+    unsafe {
+        ws.release(connection);
+        g_main_loop_quit(loop);
+    }
+}
+
+export "C" function ready(session: ptr, result: ptr, loop: ptr) {
+    unsafe {
+        const connection = ws.finish(session, result);
+        if (connection == 0) {
+            println("rejected");
+            g_main_loop_quit(loop);
+            return;
+        }
+        println("client " + selected(connection));
+        ws.watch(connection, fnPtr(reply), fnPtr(done), loop);
+    }
+}
+
+function main() {
+    unsafe {
+        const loop = g_main_loop_new(0, 0);
+        const client = ws.newSession();
+        assert(client != 0);
+        const origin = "http://luma.invalid";
+        const url = os.argStr(3);
+        assert(ws.protocol(0) == "");
+        assert(!ws.connectAsyncWith(client, url, origin, "binary,", fnPtr(ready), loop));
+        assert(!ws.connectAsyncWith(client, url, origin, ",binary", fnPtr(ready), loop));
+        assert(!ws.connectAsyncWith(client, url, origin, "binary,,base64", fnPtr(ready), loop));
+        assert(!ws.connectAsyncWith(client, url, origin, "binary, base64", fnPtr(ready), loop));
+        assert(!ws.connectAsyncWith(client, url, origin, "binary\r\nX-Extra: 1", fnPtr(ready), loop));
+        assert(!ws.connectAsyncWith(client, url, origin, "bin/ary", fnPtr(ready), loop));
+        let server: ptr = 0;
+        if (os.argStr(1) == "local") {
+            let port = 0;
+            try { port = i64.parse(os.argStr(2))?; } catch (e) { os.exit(2); }
+            assert(ws.listenLocalWith(port, "/echo", origin, "binary base64", fnPtr(accepted), loop) == 0);
+            server = ws.listenLocalWith(port, "/echo", origin, os.argStr(4), fnPtr(accepted), loop);
+            assert(server != 0);
+        }
+        if (os.argc() == 7) {
+            const db = g_tls_file_database_new(os.argStr(6), 0);
+            assert(db != 0);
+            soup_session_set_tls_database(client, db);
+            ws.release(db);
+        }
+        assert(ws.connectAsyncWith(client, url, origin, os.argStr(5), fnPtr(ready), loop));
+        g_main_loop_run(loop);
+        ws.release(server);
+        ws.release(client);
+        g_main_loop_unref(loop);
+    }
+}
