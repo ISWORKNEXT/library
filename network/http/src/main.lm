@@ -13,24 +13,26 @@ struct Request {
 struct Response {
     status: i64,
     body: str,
-    isJson: bool
+    isJson: bool,
+    // Extra header lines, each ending in CRLF. "\n" marks a refused header.
+    fields: str
 }
 
 export function text(body: str): Response {
-    return Response { status: 200, body: body, isJson: false };
+    return Response { status: 200, body: body, isJson: false, fields: "" };
 }
 
 // The caller supplies serialized JSON.
 export function json(body: str): Response {
-    return Response { status: 200, body: body, isJson: true };
+    return Response { status: 200, body: body, isJson: true, fields: "" };
 }
 
 export function notFound(): Response {
-    return Response { status: 404, body: "Not found\n", isJson: false };
+    return Response { status: 404, body: "Not found\n", isJson: false, fields: "" };
 }
 
 export function withStatus(code: i64, response: Response): Response {
-    return Response { status: code, body: response.body, isJson: response.isJson };
+    return Response { status: code, body: response.body, isJson: response.isJson, fields: response.fields };
 }
 
 // The value of a request header, or "" if the request has none. Names
@@ -81,7 +83,7 @@ function statusLine(code: i64): str {
     return "500 Internal Server Error";
 }
 
-function reply(fd: i64, code: i64, body: str, isJson: bool, head: bool) {
+function reply(fd: i64, code: i64, body: str, isJson: bool, head: bool, fields: str) {
     let out = StringBuilder.new();
     out.append("HTTP/1.1 ");
     out.append(statusLine(code));
@@ -92,6 +94,7 @@ function reply(fd: i64, code: i64, body: str, isJson: bool, head: bool) {
     } else {
         out.append("Content-Type: text/plain; charset=utf-8\r\n");
     }
+    out.append(fields);
     out.append("Content-Length: ");
     out.appendInt(body.len());
     out.append("\r\n\r\n");
@@ -107,7 +110,7 @@ function reply(fd: i64, code: i64, body: str, isJson: bool, head: bool) {
 
 // An empty method means that there is nothing left for the handler to do.
 function reject(fd: i64, status: i64, head: bool): Request {
-    if (status != 0) { reply(fd, status, statusLine(status) + "\n", false, head); }
+    if (status != 0) { reply(fd, status, statusLine(status) + "\n", false, head, ""); }
     return Request { method: "", path: "", query: "", body: "", headers: "" };
 }
 
@@ -117,6 +120,31 @@ function tokenByte(c: u8): bool {
     if (c == 33 || (c >= 35 && c <= 39)) { return true; }
     if (c == 42 || c == 43 || c == 45 || c == 46) { return true; }
     return (c >= 94 && c <= 96) || c == 124 || c == 126;
+}
+
+// The server writes these fields itself.
+function reserved(name: str): bool {
+    const lower = name.toLower();
+    if (lower == "connection" || lower == "content-length" || lower == "content-type") { return true; }
+    return lower == "transfer-encoding" || lower == "allow";
+}
+
+// Add a header to a response. A name must be an HTTP token of up to 64
+// bytes and a value up to 4096 bytes of printable ASCII, spaces and tabs,
+// so neither can start another header line. The headers of one response
+// can total 8192 bytes. Anything else turns the response into a 500.
+export function withHeader(response: Response, name: str, value: str): Response {
+    const refused = Response { status: 500, body: "", isJson: false, fields: "\n" };
+    if (response.fields == "\n" || name.len() < 1 || name.len() > 64 || value.len() > 4096) { return refused; }
+    if (reserved(name) || response.fields.len() + name.len() + value.len() + 4 > 8192) { return refused; }
+    for (const j of 0..name.len()) {
+        if (!tokenByte(name[j])) { return refused; }
+    }
+    for (const j of 0..value.len()) {
+        if ((value[j] < 32 && value[j] != 9) || value[j] > 126) { return refused; }
+    }
+    const fields = response.fields + name + ": " + value + "\r\n";
+    return Response { status: response.status, body: response.body, isJson: response.isJson, fields: fields };
 }
 
 // A negative result is an HTTP error code. Saturate while parsing so even
@@ -297,7 +325,13 @@ export function serveWithTimeout(port: i64, timeoutMs: i64, handler: (Request) =
         const req = readRequest(client, timeoutMs);
         if (req.method != "") {
             const response = handler(req);
-            reply(client, response.status, response.body, response.isJson, req.method == "HEAD");
+            const head = req.method == "HEAD";
+            if (response.fields == "\n") {
+                // A refused header replaces the whole response, whatever its status.
+                reply(client, 500, statusLine(500) + "\n", false, head, "");
+            } else {
+                reply(client, response.status, response.body, response.isJson, head, response.fields);
+            }
         }
         net.close(client);
     }
