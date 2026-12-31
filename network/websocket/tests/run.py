@@ -208,6 +208,12 @@ async def exercise_queries(binary, tls, cert):
     print("PASS", binary.parent.name, "request queries with escapes, without a query and of 2000 bytes")
 
 
+def handshake_headers(ws, side):
+    # websockets 14 moved request_headers and response_headers onto HTTP objects.
+    message = getattr(ws, side, None)
+    return message.headers if message is not None else getattr(ws, side + "_headers")
+
+
 async def exercise_plain(binary, tls, cert):
     """Both peers here offer compression. A 4097-byte text shrinks to a few bytes with it.
 
@@ -220,6 +226,8 @@ async def exercise_plain(binary, tls, cert):
     try:
         assert (await asyncio.wait_for(proc.stdout.readline(), 5)).strip() == b"listening"
         async with websockets.connect(f"ws://127.0.0.1:{port}/echo", origin=ORIGIN) as client:
+            assert "Sec-WebSocket-Extensions" in handshake_headers(client, "request")
+            assert "Sec-WebSocket-Extensions" not in handshake_headers(client, "response")
             await client.send("x" * 4097)
             await asyncio.wait_for(client.wait_closed(), 5)
             assert client.close_code in dropped, client.close_code
@@ -233,6 +241,7 @@ async def exercise_plain(binary, tls, cert):
     received = []
 
     async def peer(ws):
+        assert "Sec-WebSocket-Extensions" not in handshake_headers(ws, "request")
         received.append(await ws.recv())
         await ws.send("x" * 4097)
         await ws.wait_closed()

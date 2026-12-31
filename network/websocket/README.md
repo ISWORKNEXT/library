@@ -120,9 +120,8 @@ Run these operations on a single GLib main context.
     A missing query returns an empty string. The request message is
     valid only inside the callback.
 12. Listeners accept no message compression, and clients offer none.
-    libsoup applies the message limit to a compressed frame and not to
-    the message that it inflates to, so a small frame could otherwise
-    fill memory well past the limit.
+    This keeps compressed frames from expanding past the frame limit
+    on older versions of libsoup.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)
