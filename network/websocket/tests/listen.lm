@@ -1,0 +1,85 @@
+import * as ws from "websocket";
+import * as os from "os";
+
+extern "C" function g_main_loop_new(context: ptr, running: i32): ptr;
+extern "C" function g_main_loop_run(loop: ptr);
+extern "C" function g_main_loop_quit(loop: ptr);
+extern "C" function g_main_loop_unref(loop: ptr);
+
+export "C" function onClosed(connection: ptr, loop: ptr) {
+    unsafe { ws.release(connection); }
+}
+
+export "C" function echo(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {
+    unsafe {
+        const text = ws.readText(kind, bytes);
+        if (!ws.sendText(connection, text)) { ws.closeSocket(connection); }
+    }
+}
+
+export "C" function accepted(server: ptr, message: ptr, path: str, connection: ptr, loop: ptr) {
+    unsafe {
+        assert(path == "/echo");
+        ws.watch(ws.retain(connection), fnPtr(echo), fnPtr(onClosed), loop);
+    }
+}
+
+export "C" function reply(connection: ptr, kind: i32, bytes: ptr, loop: ptr) {
+    unsafe {
+        assert(ws.readText(kind, bytes) == "สวัสดี 🌙");
+        println("echo ok");
+        ws.closeSocket(connection);
+    }
+}
+
+export "C" function done(connection: ptr, loop: ptr) {
+    unsafe {
+        ws.release(connection);
+        g_main_loop_quit(loop);
+    }
+}
+
+export "C" function ready(session: ptr, result: ptr, loop: ptr) {
+    unsafe {
+        const connection = ws.finish(session, result);
+        if (connection == 0) {
+            println("rejected");
+            g_main_loop_quit(loop);
+            return;
+        }
+        ws.watch(connection, fnPtr(reply), fnPtr(done), loop);
+        assert(ws.sendText(connection, "สวัสดี 🌙"));
+    }
+}
+
+// Arguments: the address to listen on, the port and the URL to connect to.
+function main() {
+    unsafe {
+        const loop = g_main_loop_new(0, 0);
+        const client = ws.newSession();
+        assert(client != 0);
+        const origin = "http://luma.invalid";
+        let port = 0;
+        try { port = i64.parse(os.argStr(2))?; } catch (e) { os.exit(2); }
+        assert(ws.newServer("echo", origin, "", fnPtr(accepted), loop) == 0);
+        assert(ws.newServer("/echo", "", "", fnPtr(accepted), loop) == 0);
+        assert(ws.newServer("/echo", origin, "a b", fnPtr(accepted), loop) == 0);
+        const server = ws.newServer("/echo", origin, "", fnPtr(accepted), loop);
+        assert(server != 0);
+        const address = os.argStr(1);
+        assert(!ws.listenOn(0, address, port));
+        assert(!ws.listenOn(server, "", port));
+        assert(!ws.listenOn(server, "localhost", port));
+        assert(!ws.listenOn(server, "256.0.0.1", port));
+        assert(!ws.listenOn(server, "127.0.0.1:80", port));
+        assert(!ws.listenOn(server, address, 0));
+        assert(!ws.listenOn(server, address, 65536));
+        assert(ws.listenOn(server, address, port));
+        assert(!ws.listenOn(server, address, port));
+        assert(ws.connectAsync(client, os.argStr(3), origin, fnPtr(ready), loop));
+        g_main_loop_run(loop);
+        ws.release(server);
+        ws.release(client);
+        g_main_loop_unref(loop);
+    }
+}

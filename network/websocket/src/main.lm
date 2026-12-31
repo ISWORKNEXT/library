@@ -2,6 +2,8 @@
 // their data alive until the async operation or signal handler is finished.
 extern "C" function soup_server_new(first: ptr): ptr;
 extern "C" function soup_server_listen_local(server: ptr, port: u32, options: i32, error: ptr): i32;
+extern "C" function soup_server_listen(server: ptr, address: ptr, options: i32, error: ptr): i32;
+extern "C" function g_inet_socket_address_new_from_string(address: str, port: u32): ptr;
 extern "C" function soup_server_add_websocket_handler(server: ptr, path: str, origin: str, protocols: ptr, cb: ptr, data: ptr, destroy: ptr);
 extern "C" function soup_session_new(): ptr;
 extern "C" function soup_session_set_timeout(session: ptr, seconds: u32);
@@ -67,22 +69,41 @@ unsafe function split(protocols: str): ptr {
     return g_strsplit(protocols, ",", -1);
 }
 
-// Accept upgrades on IPv4 loopback. The path is a prefix in libsoup.
+// Return an owned server that upgrades matching requests. It accepts no
+// connection until listenOn succeeds. The path is a prefix in libsoup.
 // The callback gets (server, message, path, borrowed connection, data).
 // The first listed subprotocol that the client offers is selected.
-export unsafe function listenLocalWith(port: i64, path: str, origin: str, protocols: str, cb: ptr, data: ptr): ptr {
-    if (port < 1 || port > 65535 || !path.startsWith("/") || origin == "" || cb == 0) { return 0; }
-    if (!validProtocols(protocols)) { return 0; }
+export unsafe function newServer(path: str, origin: str, protocols: str, cb: ptr, data: ptr): ptr {
+    if (!path.startsWith("/") || origin == "" || cb == 0 || !validProtocols(protocols)) { return 0; }
     const server = soup_server_new(0);
     if (server == 0) { return 0; }
     const list = split(protocols);
     soup_server_add_websocket_handler(server, path, origin, list, cb, data, 0);
     g_strfreev(list);
+    return server;
+}
+
+// Accept upgrades on IPv4 loopback with the arguments of newServer.
+export unsafe function listenLocalWith(port: i64, path: str, origin: str, protocols: str, cb: ptr, data: ptr): ptr {
+    if (port < 1 || port > 65535) { return 0; }
+    const server = newServer(path, origin, protocols, cb, data);
+    if (server == 0) { return 0; }
     if (soup_server_listen_local(server, port as u32, 2, 0) == 0) {
         g_object_unref(server);
         return 0;
     }
     return server;
+}
+
+// Accept upgrades on one numeric IPv4 or IPv6 address. Other hosts can
+// reach it. The listener has no TLS and trusts the Origin a peer sends.
+export unsafe function listenOn(server: ptr, address: str, port: i64): bool {
+    if (server == 0 || port < 1 || port > 65535) { return false; }
+    const where = g_inet_socket_address_new_from_string(address, port as u32);
+    if (where == 0) { return false; }
+    const listening = soup_server_listen(server, where, 0, 0) != 0;
+    g_object_unref(where);
+    return listening;
 }
 
 export unsafe function listenLocal(port: i64, path: str, origin: str, cb: ptr, data: ptr): ptr {

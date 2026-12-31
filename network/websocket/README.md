@@ -6,8 +6,9 @@ supports a loopback listener and asynchronous `ws://` and `wss://` clients.
 It runs on Linux x86-64 with the full Luma compiler 0.10.10 or later.
 
 The catalog release `luma install websocket@0.1.0` exchanges text
-messages. For binary messages, subprotocols and a larger message limit
-in 0.2.0, put this checkout next to your project and run
+messages. For binary messages, subprotocols, a larger message limit and
+a listener that other hosts can reach in 0.2.0, put this checkout next
+to your project and run
 `luma install --path ../library/network/websocket` from the project. Add the native libraries listed in the example to your
 application manifest.
 
@@ -91,6 +92,15 @@ Run these operations on a single GLib main context.
    complete incoming message. Older versions check individual frames
    and may buffer an oversized fragmented message before the readers
    reject it.
+8. To accept connections from other hosts, create a server with
+   `newServer(path, origin, protocols, callback, data)` and call
+   `listenOn(server, address, port)`. The arguments of `newServer` have
+   the same meaning as for `listenLocalWith`. Pass one numeric IPv4 or
+   IPv6 address, such as `"0.0.0.0"` for every IPv4 interface. A host
+   name returns false. Release the server if listening fails. This
+   listener has no TLS, and a peer other than a browser can send any
+   origin. Put it behind a reverse proxy that terminates TLS, and
+   authenticate each peer in your own protocol before trusting it.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)
@@ -101,12 +111,17 @@ for the native contracts.
 
 With Python 3, the Python `websockets` package and OpenSSL installed, run
 `python3 network/websocket/tests/run.py` from the repository root.
-The tests use loopback sockets and a temporary certificate. They exercise
+By default, tests use loopback sockets and a temporary certificate.
+Pass `--external-listeners` only on an isolated network to test binding
+all IPv4 interfaces and, when available, a non-loopback address.
+
+The tests exercise
 origin matching, certificate rejection and explicit trust, fragmented
 messages, binary data, embedded NULs and size limits. A [second program](tests/binary.lm)
 echoes binary messages between two Luma peers and exchanges them with a
 Python peer over TLS. A [third](tests/protocol.lm) checks subprotocol
 selection with both kinds of peer. A [fourth](tests/limit.lm) exchanges
 messages at the default and a raised limit, including oversized frames
-and messages split into frames. Add `--catalog` to run only the checks
-for the published 0.1.0 package.
+and messages split into frames. A [fifth](tests/listen.lm) listens on
+chosen addresses and checks which ones a client can reach. Add
+`--catalog` to run only the checks for the published 0.1.0 package.
