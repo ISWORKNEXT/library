@@ -164,6 +164,31 @@ async def exercise_trust(binary, tls, cert):
     print("PASS", binary.parent.name, "a private certificate file, system trust, another certificate and invalid paths")
 
 
+async def exercise_closes(binary, tls, cert):
+    closes = ((4000, "Session expired"), (1000, ""), (4999, "หมดเวลา 🌙"), (3000, "x" * 123))
+    for code, reason in closes:
+        port = free_port()
+        await run(binary, "local", port, f"ws://127.0.0.1:{port}/echo", str(code), reason,
+                  expected=f"closed {code} [{reason}]")
+
+    seen = []
+
+    async def peer(ws):
+        if ours:
+            await ws.close(code=ours[0], reason=ours[1])
+        await ws.wait_closed()
+        seen.append((ws.close_code, ws.close_reason))
+
+    for ours, (code, reason) in [(None, close) for close in closes] + [((4001, "bye"), (0, ""))]:
+        async with websockets.serve(peer, "127.0.0.1", 0, ssl=tls, compression=None) as server:
+            port = str(server.sockets[0].getsockname()[1])
+            shown = ours or (code, reason)
+            await run(binary, "remote", port, f"wss://127.0.0.1:{port}/echo", str(code), reason, cert,
+                      expected=f"closed {shown[0]} [{shown[1]}]")
+    assert seen == list(closes) + [(4001, "bye")], seen
+    print("PASS", binary.parent.name, "close codes and reasons sent and received, and invalid ones refused")
+
+
 def outside_address():
     """Return an IPv4 address of this host other than loopback, if it has one."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -224,7 +249,7 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
     if "--catalog" not in sys.argv:
         for source, scenario in (("binary.lm", exercise_bytes), ("protocol.lm", exercise_protocols),
                                  ("limit.lm", exercise_limits), ("listen.lm", exercise_listeners),
-                                 ("trust.lm", exercise_trust)):
+                                 ("trust.lm", exercise_trust), ("close.lm", exercise_closes)):
             shutil.copy(PACKAGE / "tests" / source, root / "src/main.lm")
             for mode, flags in MODES:
                 subprocess.run(["luma", "build", *flags], cwd=root, check=True)
