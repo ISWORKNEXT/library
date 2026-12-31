@@ -146,6 +146,41 @@ async def exercise_limits(binary, tls, cert):
     print("PASS", binary.parent.name, "default and raised limits, large frames and fragmented messages")
 
 
+def outside_address():
+    """Return an IPv4 address of this host other than loopback, if it has one."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("192.0.2.1", 9))  # Selects a route. Sends nothing.
+        except OSError:
+            return None
+        return sock.getsockname()[0]
+
+
+def has_ipv6():
+    try:
+        with socket.socket(socket.AF_INET6) as sock:
+            sock.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+async def exercise_listeners(binary, tls, cert):
+    cases = [("0.0.0.0", "127.0.0.1", "echo ok"), ("127.0.0.2", "127.0.0.2", "echo ok"),
+             ("127.0.0.2", "127.0.0.1", "rejected")]
+    if has_ipv6():
+        cases += [("::1", "[::1]", "echo ok"), ("::1", "127.0.0.1", "rejected")]
+    outside = outside_address()
+    if outside:
+        cases += [(outside, outside, "echo ok"), ("0.0.0.0", outside, "echo ok"), ("127.0.0.1", outside, "rejected")]
+    for listen, connect, expected in cases:
+        port = free_port()
+        await run(binary, listen, port, f"ws://{connect}:{port}/echo", expected=expected)
+    print("PASS", binary.parent.name, "listen addresses, invalid addresses and a port in use,",
+          "with" if has_ipv6() else "without", "IPv6,", "with" if outside else "without",
+          "an address other than loopback")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "src").mkdir()
@@ -170,7 +205,7 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
     # The published 0.1.0 catalog package has only the text calls.
     if "--catalog" not in sys.argv:
         for source, scenario in (("binary.lm", exercise_bytes), ("protocol.lm", exercise_protocols),
-                                 ("limit.lm", exercise_limits)):
+                                 ("limit.lm", exercise_limits), ("listen.lm", exercise_listeners)):
             shutil.copy(PACKAGE / "tests" / source, root / "src/main.lm")
             for mode, flags in MODES:
                 subprocess.run(["luma", "build", *flags], cwd=root, check=True)
