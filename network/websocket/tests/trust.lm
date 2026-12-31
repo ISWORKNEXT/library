@@ -42,6 +42,7 @@ function main() {
         const client = ws.newSessionWith(os.argStr(2));
         if (client == 0) {
             println("invalid");
+            g_main_loop_unref(loop);
             return;
         }
         assert(ws.connectAsync(client, os.argStr(1), "http://luma.invalid", fnPtr(ready), loop));
