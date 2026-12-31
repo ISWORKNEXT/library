@@ -8,8 +8,10 @@ extern "C" function soup_content_decoder_get_type(): u64;
 extern "C" function soup_message_disable_feature(message: ptr, feature: u64);
 extern "C" function soup_session_send(session: ptr, message: ptr, cancel: ptr, error: ptr): ptr;
 extern "C" function soup_message_get_status(message: ptr): u32;
+extern "C" function soup_message_get_request_headers(message: ptr): ptr;
 extern "C" function soup_message_get_response_headers(message: ptr): ptr;
 extern "C" function soup_message_headers_get_one(headers: ptr, name: str): ptr;
+extern "C" function soup_message_headers_replace(headers: ptr, name: str, value: str);
 extern "C" function soup_message_headers_get_content_length(headers: ptr): i64;
 extern "C" function g_input_stream_read(stream: ptr, buf: ptr, count: i64, cancel: ptr, error: ptr): i64;
 extern "C" function g_tls_file_database_new(path: str, error: ptr): ptr;
@@ -106,17 +108,83 @@ unsafe function send(session: ptr, message: ptr, token: ptr, limit: i64, mut out
     return result;
 }
 
+// The fields hold request headers as a name line and a value line each.
 struct Limits {
     seconds: i64,
     bytes: i64,
+    fields: str,
 }
 
 export function limits(seconds: i64, bytes: i64): Limits {
-    return Limits { seconds: seconds, bytes: bytes };
+    return Limits { seconds: seconds, bytes: bytes, fields: "" };
+}
+
+// A header name is an HTTP token. libsoup sets the headers that frame
+// the request, so a caller cannot replace them.
+function validName(name: str): bool {
+    const n = name.len();
+    if (n < 1 || n > 64) { return false; }
+    for (const i of 0..n) {
+        const c = name[i];
+        if (c < 33 || c > 126 || c == 34 || c == 40 || c == 41 || c == 44 || c == 47) { return false; }
+        if ((c >= 58 && c <= 64) || (c >= 91 && c <= 93) || c == 123 || c == 125) { return false; }
+    }
+    const lower = name.toLower();
+    return lower != "host" && lower != "connection" && lower != "content-length" && lower != "transfer-encoding";
+}
+
+// A value holds printable ASCII, spaces and tabs, so it cannot start
+// another header line.
+function validValue(value: str): bool {
+    const n = value.len();
+    if (n > 4096) { return false; }
+    for (const i of 0..n) {
+        const c = value[i];
+        if (c != 9 && (c < 32 || c > 126)) { return false; }
+    }
+    return true;
 }
 
 function validLimits(policy: Limits): bool {
-    return policy.bytes >= 0 && policy.bytes <= 16777216 && policy.seconds >= 1 && policy.seconds <= 3600;
+    return policy.bytes >= 0 && policy.bytes <= 16777216 && policy.seconds >= 1 && policy.seconds <= 3600 && policy.fields.len() <= 16384;
+}
+
+// A stored field ends with a newline, so the final split item must be empty.
+function validFields(fields: readonly str[]): bool {
+    const n = fields.len();
+    if (n % 2 == 0 || fields[n - 1] != "") { return false; }
+    let at = 0;
+    while (at + 1 < n) {
+        if (!validName(fields[at]) || !validValue(fields[at + 1])) { return false; }
+        at += 2;
+    }
+    return true;
+}
+
+// Keep only the last value of a field. Charge the 16 KiB budget for
+// the resulting policy, including two newline separators per field.
+export function withHeader(policy: Limits, name: str, value: str): Limits {
+    if (!validLimits(policy) || !validName(name) || !validValue(value)) { return limits(0, -1); }
+    const fields = policy.fields.split("\n");
+    if (!validFields(fields)) { return limits(0, -1); }
+    const wanted = name.toLower();
+    let kept = StringBuilder.new();
+    let at = 0;
+    while (at + 1 < fields.len()) {
+        if (fields[at].toLower() != wanted) {
+            kept.append(fields[at]);
+            kept.append("\n");
+            kept.append(fields[at + 1]);
+            kept.append("\n");
+        }
+        at += 2;
+    }
+    if (kept.len() + name.len() + value.len() + 2 > 16384) { return limits(0, -1); }
+    kept.append(name);
+    kept.append("\n");
+    kept.append(value);
+    kept.append("\n");
+    return Limits { seconds: policy.seconds, bytes: policy.bytes, fields: kept.toString() };
 }
 
 // The token is borrowed. Keep it alive until the call returns.
@@ -126,10 +194,17 @@ export unsafe function getWith(url: str, policy: Limits, ca: str, token: ptr, mu
     if (!validLimits(policy)) { return err(HttpError.Invalid); }
     if (!url.startsWith("https://") && !url.startsWith("http://")) { return err(HttpError.Invalid); }
     if (ca != "" && !ca.startsWith("/")) { return err(HttpError.Invalid); }
+    const fields = policy.fields.split("\n");
+    if (!validFields(fields)) { return err(HttpError.Invalid); }
     const message = soup_message_new("GET", url);
     if (message == 0) { return err(HttpError.Invalid); }
     soup_message_set_flags(message, 2);
     soup_message_disable_feature(message, soup_content_decoder_get_type());
+    let at = 0;
+    while (at + 1 < fields.len()) {
+        soup_message_headers_replace(soup_message_get_request_headers(message), fields[at], fields[at + 1]);
+        at += 2;
+    }
     const session = soup_session_new();
     if (session == 0) {
         g_object_unref(message);

@@ -1,0 +1,27 @@
+import * as http from "httpclient";
+import * as os from "os";
+
+// Arguments: the URL, then a name and a value for each request header.
+function main() {
+    let policy = http.limits(2, 8192);
+    // A single extra argument exercises validation of a modified policy.
+    if (os.argc() == 3) { policy.fields = os.argStr(2); }
+    let at = 2;
+    while (at + 1 < os.argc()) {
+        policy = http.withHeader(policy, os.argStr(at), os.argStr(at + 1));
+        at += 2;
+    }
+    let body = Vec<u8>.new();
+    switch (http.getWithin(os.argStr(1), policy, 5000, body)) {
+        case ok(status): {
+            let text = StringBuilder.new();
+            for (const b of body) { text.appendByte(b); }
+            println(status);
+            println(text.toString());
+        }
+        case err(e): {
+            assert(body.isEmpty());
+            println(http.errorName(e));
+        }
+    }
+}
