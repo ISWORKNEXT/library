@@ -126,15 +126,58 @@ def exercise(port):
     request(port, HEALTH, expected=JSON)
 
 
-def check_memory(port, pid):
+def last_header(port):
+    """Read the last field of the largest header block that the server accepts."""
+    start = b"GET /header?x-last HTTP/1.1\r\nHost: local\r\nX-Pad: "
+    end = b"\r\nX-Last: end\r\n\r\n"
+    request(port, start.ljust(8192 - len(end), b"a") + end, expected=b"[end]")
+
+
+def exercise_headers(port):
+    def ask(name, *fields, expected, method=b"GET", body=b""):
+        lines = b"".join(field + b"\r\n" for field in (b"Host: local", *fields))
+        head = method + b" /header?" + name + b" HTTP/1.1\r\n" + lines + b"\r\n"
+        request(port, head + body, expected=b"[" + expected + b"]", mime="text/plain")
+
+    ask(b"x-token", b"X-Token: abc", expected=b"abc")
+    ask(b"X-Token", b"x-TOKEN:abc", expected=b"abc")
+    ask(b"x-token", b"X-Token: \t a b \t ", expected=b"a b")
+    ask(b"x-token", b"X-Token:", expected=b"")
+    ask(b"x-token", expected=b"")
+    ask(b"", b"X-Token: abc", expected=b"")
+    ask(b"host", expected=b"local")
+    ask(b"authorization", b"Authorization: Bearer s3cret", b"Accept: */*", expected=b"Bearer s3cret")
+    ask(b"accept", b"Accept: a", b"X-Token: abc", b"aCCept: b, c", expected=b"a, b, c")
+    # A longer name, a shorter name and a name inside another value do not match.
+    ask(b"x-token", b"X-Token-2: no", b"X-Tok: no", b"X-Other: x-token: no", expected=b"")
+    ask(b"x-other", b"X-Other: x-token: no", expected=b"x-token: no")
+    for value in ("café".encode(), b"\xff", b"ok\x80"):
+        ask(b"x-token", b"X-Token: " + value, expected=b"")
+        ask(b"x-token", b"X-Token: abc", b"X-Token: " + value, expected=b"")
+    ask(b"content-length", b"Content-Length: 3", expected=b"3", method=b"POST", body=b"abc")
+    last_header(port)
+
+    secret = b"GET /secret HTTP/1.1\r\nHost: local\r\n"
+    request(port, secret + b"authorization: Bearer s3cret\r\n\r\n", expected=b"yes\n")
+    for fields in (b"", b"Authorization: Bearer other\r\n", b"Authorization: bearer s3cret\r\n",
+                   b"Authorization: Bearer s3cret\r\nAuthorization: Bearer s3cret\r\n",
+                   b"X-Authorization: Bearer s3cret\r\n"):
+        request(port, secret + fields + b"\r\n", code=401, expected=b"no\n")
+
+
+def echo_body(port):
+    body = b"a" * 8192
+    request(port, post(len(body)) + body, expected=body)
+
+
+def check_memory(port, pid, probe=echo_body):
     status = Path(f"/proc/{pid}/status")
     if not status.exists():
         return
     samples = []
-    body = b"a" * 8192
     for _ in range(7):
         for _ in range(128):
-            request(port, post(len(body)) + body, expected=body)
+            probe(port)
         samples.append(int(status.read_text().split("VmRSS:")[1].split()[0]))
     assert max(samples) - min(samples) < 4096, samples
     print("Server RSS in KiB after each 128 requests", samples)
@@ -179,6 +222,17 @@ def main():
                 exercise(port)
                 check_memory(port, pid)
             print("PASS", mode, "HTTP routing, fragmented requests, size limits and deadlines")
+
+        # The published 0.1.0 catalog package has no request headers.
+        if not args.catalog:
+            shutil.copyfile(PACKAGE / "tests/headers.lm", app / "src/main.lm")
+            for mode, flags in (("debug", []), ("release", ["--release"])):
+                luma("build", *flags)
+                port = port_number()
+                with server(app / "build" / mode / name, port, str(port)) as pid:
+                    exercise_headers(port)
+                    check_memory(port, pid, last_header)
+                print("PASS", mode, "request headers by name, repeated, trimmed and absent")
 
         # Run the example with the installed package on a port chosen for this test.
         port = port_number()
