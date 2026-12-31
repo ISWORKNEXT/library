@@ -71,7 +71,8 @@ Run these operations on a single GLib main context.
 6. To negotiate a subprotocol, call `listenLocalWith(port, path, origin,
    protocols, callback, data)` and `connectAsyncWith(session, url, origin,
    protocols, callback, data)`. Pass a comma-separated list without spaces,
-   such as `"binary,base64"`, of up to 256 bytes. An invalid list returns
+   such as `"binary,base64"`, of up to 256 bytes. Names are case-sensitive
+   and must be unique. An invalid list returns
    zero or false. The listener selects its first entry that the client
    offers and rejects a client whose offers all differ. A client that
    offers nothing still connects. The client fails if the server selects
