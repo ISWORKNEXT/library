@@ -145,18 +145,46 @@ function validValue(value: str): bool {
     return true;
 }
 
-// Return the policy with one more request header. A later value for the
-// same name replaces an earlier one. An invalid header makes every
-// request with the returned policy fail as invalid.
-export function withHeader(policy: Limits, name: str, value: str): Limits {
-    if (!validName(name) || !validValue(value) || policy.fields.len() > 16384) {
-        return Limits { seconds: 0, bytes: -1, fields: "" };
-    }
-    return Limits { seconds: policy.seconds, bytes: policy.bytes, fields: policy.fields + name + "\n" + value + "\n" };
+function validLimits(policy: Limits): bool {
+    return policy.bytes >= 0 && policy.bytes <= 16777216 && policy.seconds >= 1 && policy.seconds <= 3600 && policy.fields.len() <= 16384;
 }
 
-function validLimits(policy: Limits): bool {
-    return policy.bytes >= 0 && policy.bytes <= 16777216 && policy.seconds >= 1 && policy.seconds <= 3600;
+// A stored field ends with a newline, so the final split item must be empty.
+function validFields(fields: readonly str[]): bool {
+    const n = fields.len();
+    if (n % 2 == 0 || fields[n - 1] != "") { return false; }
+    let at = 0;
+    while (at + 1 < n) {
+        if (!validName(fields[at]) || !validValue(fields[at + 1])) { return false; }
+        at += 2;
+    }
+    return true;
+}
+
+// Keep only the last value of a field. Charge the 16 KiB budget for
+// the resulting policy, including two newline separators per field.
+export function withHeader(policy: Limits, name: str, value: str): Limits {
+    if (!validLimits(policy) || !validName(name) || !validValue(value)) { return limits(0, -1); }
+    const fields = policy.fields.split("\n");
+    if (!validFields(fields)) { return limits(0, -1); }
+    const wanted = name.toLower();
+    let kept = StringBuilder.new();
+    let at = 0;
+    while (at + 1 < fields.len()) {
+        if (fields[at].toLower() != wanted) {
+            kept.append(fields[at]);
+            kept.append("\n");
+            kept.append(fields[at + 1]);
+            kept.append("\n");
+        }
+        at += 2;
+    }
+    if (kept.len() + name.len() + value.len() + 2 > 16384) { return limits(0, -1); }
+    kept.append(name);
+    kept.append("\n");
+    kept.append(value);
+    kept.append("\n");
+    return Limits { seconds: policy.seconds, bytes: policy.bytes, fields: kept.toString() };
 }
 
 // The token is borrowed. Keep it alive until the call returns.
@@ -166,11 +194,12 @@ export unsafe function getWith(url: str, policy: Limits, ca: str, token: ptr, mu
     if (!validLimits(policy)) { return err(HttpError.Invalid); }
     if (!url.startsWith("https://") && !url.startsWith("http://")) { return err(HttpError.Invalid); }
     if (ca != "" && !ca.startsWith("/")) { return err(HttpError.Invalid); }
+    const fields = policy.fields.split("\n");
+    if (!validFields(fields)) { return err(HttpError.Invalid); }
     const message = soup_message_new("GET", url);
     if (message == 0) { return err(HttpError.Invalid); }
     soup_message_set_flags(message, 2);
     soup_message_disable_feature(message, soup_content_decoder_get_type());
-    const fields = policy.fields.split("\n");
     let at = 0;
     while (at + 1 < fields.len()) {
         soup_message_headers_replace(soup_message_get_request_headers(message), fields[at], fields[at + 1]);

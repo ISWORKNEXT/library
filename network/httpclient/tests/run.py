@@ -160,6 +160,23 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
                                            (("x-token", "one", "X-Other", "", "X-Token", "two"), ["two"], ""),
                                            (("X-Other", "a\tb", "X-Token", "~!#$%&'*+-.^_`|"), ["~!#$%&'*+-.^_`|"], "a\tb")):
                     check(binary, plain + "/headers", f"200 token={token} other={other} host={host}", *sent)
+                # Replacing a field frees its full size, including when the case changes.
+                repeated = ("X-Token", "a" * 4096) * 4
+                check(binary, plain + "/headers", f"200 token=['last'] other=keep host={host}",
+                      "X-Other", "keep", *repeated, "x-token", "last")
+
+                # Names, values and two separator bytes per field use exactly 16 KiB.
+                names = ("X-A", "X-B", "X-C", "X-D")
+                full = tuple(part for name in names for part in (name, "a" * (4096 - len(name) - 2)))
+                expected = f"200 token=[] other=None host={host}"
+                check(binary, plain + "/headers", expected, *full)
+                check(binary, plain + "/headers", expected, *full, "x-a", full[1])
+                check(binary, plain + "/headers", "invalid", *full, "x-a", full[1] + "b")
+                check(binary, plain + "/headers", "invalid", *full[:-1], full[-1] + "b")
+                check(binary, plain + "/headers", "invalid", *full, "X-E", "", "x-a", "")
+                # A caller can change the stored fields directly.
+                for fields in ("X-Token\n", "X-Token\nvalue", "Host\nother.invalid\n", "X-Token\nvalue\r\n"):
+                    check(binary, plain + "/headers", "invalid", fields)
                 check(binary, secure + "/headers", "certificate", "X-Token", "abc")
                 for name, value in (("", "v"), ("X Token", "v"), ("X-Token:", "v"), ("X-Token", "a\r\nX-Other: b"),
                                     ("X-Token", "a\nb"), ("X-Token", "caf\u00e9"), ("X-Token", "v" * 4097),

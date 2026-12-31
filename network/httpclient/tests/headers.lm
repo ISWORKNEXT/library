@@ -4,6 +4,8 @@ import * as os from "os";
 // Arguments: the URL, then a name and a value for each request header.
 function main() {
     let policy = http.limits(2, 8192);
+    // A single extra argument exercises validation of a modified policy.
+    if (os.argc() == 3) { policy.fields = os.argStr(2); }
     let at = 2;
     while (at + 1 < os.argc()) {
         policy = http.withHeader(policy, os.argStr(at), os.argStr(at + 1));

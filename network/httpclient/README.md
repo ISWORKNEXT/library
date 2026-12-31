@@ -61,12 +61,19 @@ client.getWithin("http://127.0.0.1:8080/health", policy, 5000, body)
 ```
 
 `withHeader(policy, name, value)` returns a new policy and works with
-`getWith` and `getWithin`. A later value for the same name replaces an
-earlier one. The name is an HTTP token of up to 64 bytes. The value
-holds up to 4096 bytes of printable ASCII, spaces and tabs. `Host`,
-`Connection`, `Content-Length` and `Transfer-Encoding` stay with
-libsoup. An invalid header makes each request with that policy return
-`invalid` without connecting. The library never prints header values.
+`getWith` and `getWithin`. Names are case-insensitive. Setting `x-token`
+replaces any earlier `X-Token` value in the new policy.
+
+- A name is an HTTP token of up to 64 bytes. The value holds up to 4096
+  bytes of printable ASCII, spaces and tabs.
+- The policy can store 16 KiB of headers. Count each name and value plus
+  two separator bytes per field. Replaced values no longer count.
+- Leave `Host`, `Connection`, `Content-Length` and `Transfer-Encoding`
+  to libsoup.
+
+An invalid header or a policy over the limit makes every request with
+that policy return `invalid` without connecting. Adding a valid header
+later leaves the policy invalid. The library never prints header values.
 
 ## Timeouts and cancellation
 
