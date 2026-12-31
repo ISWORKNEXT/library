@@ -16,6 +16,7 @@ extern "C" function soup_message_new(method: str, url: str): ptr;
 extern "C" function soup_message_set_flags(message: ptr, flags: i32);
 extern "C" function soup_session_websocket_connect_async(session: ptr, message: ptr, origin: str, protocols: ptr, priority: i32, cancel: ptr, cb: ptr, data: ptr);
 extern "C" function soup_session_websocket_connect_finish(session: ptr, result: ptr, error: ptr): ptr;
+extern "C" function soup_websocket_connection_get_type(): u64;
 extern "C" function soup_websocket_connection_set_max_incoming_payload_size(connection: ptr, size: u64);
 extern "C" function soup_websocket_connection_get_state(connection: ptr): i32;
 extern "C" function soup_websocket_connection_get_protocol(connection: ptr): ptr;
@@ -27,6 +28,9 @@ extern "C" function soup_websocket_connection_get_close_data(connection: ptr): p
 extern "C" function g_signal_connect_data(obj: ptr, signal: str, cb: ptr, data: ptr, destroy: ptr, flags: i32): u64;
 extern "C" function g_object_ref(obj: ptr): ptr;
 extern "C" function g_object_unref(obj: ptr);
+extern "C" function g_type_class_peek(kind: u64): ptr;
+extern "C" function g_object_class_find_property(cls: ptr, name: str): ptr;
+extern "C" function g_object_set(obj: ptr, name: str, value: u64, end: ptr);
 extern "C" function g_object_set_data(obj: ptr, key: str, data: ptr);
 extern "C" function g_object_get_data(obj: ptr, key: str): ptr;
 extern "C" function g_bytes_get_data(bytes: ptr, size: ptr): str;
@@ -53,7 +57,16 @@ function validProtocols(list: str): bool {
             item += 1;
         }
     }
-    return n == 0 || item > 0;
+    if (n == 0) { return true; }
+    if (item == 0) { return false; }
+    // RFC 6455 section 4.1 requires unique, case-sensitive names.
+    const names = list.split(",");
+    for (const i of 1..names.len()) {
+        for (const j of 0..i) {
+            if (names[i] == names[j]) { return false; }
+        }
+    }
+    return true;
 }
 
 // libsoup copies the list. The caller frees it with g_strfreev.
@@ -170,17 +183,30 @@ unsafe function limitOf(connection: ptr): i64 {
     return stored;
 }
 
-// libsoup closes the transport on a larger frame. It checks each frame,
-// so the readers also check the size of a message sent in several frames.
+unsafe function applyLimit(connection: ptr, bytes: i64) {
+    // The frame cap also covers ping, pong and close payloads.
+    let frame = bytes;
+    if (frame < 125) { frame = 125; }
+    soup_websocket_connection_set_max_incoming_payload_size(connection, frame as u64);
+
+    // libsoup 3.8 added a separate cap on complete messages. Look it up
+    // at runtime so the same binary still links against older releases.
+    const cls = g_type_class_peek(soup_websocket_connection_get_type());
+    const name = "max-total-message-size";
+    if (g_object_class_find_property(cls, name) != 0) {
+        g_object_set(connection, name, bytes as u64, 0);
+    }
+}
+
 export unsafe function setLimit(connection: ptr, bytes: i64): bool {
     if (connection == 0 || bytes < 1 || bytes > 16777216) { return false; }
     g_object_set_data(connection, "luma-websocket-limit", bytes);
-    soup_websocket_connection_set_max_incoming_payload_size(connection, bytes as u64);
+    applyLimit(connection, bytes);
     return true;
 }
 
 export unsafe function watch(connection: ptr, message: ptr, closed: ptr, data: ptr) {
-    soup_websocket_connection_set_max_incoming_payload_size(connection, limitOf(connection) as u64);
+    applyLimit(connection, limitOf(connection));
     g_signal_connect_data(connection, "message", message, data, 0, 0);
     g_signal_connect_data(connection, "closed", closed, data, 0, 0);
 }
