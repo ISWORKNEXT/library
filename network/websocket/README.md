@@ -5,8 +5,11 @@ program that runs a GLib or GTK main loop. This experimental binding
 supports a loopback listener and asynchronous `ws://` and `wss://` clients.
 It runs on Linux x86-64 with the full Luma compiler 0.10.10 or later.
 
-In an existing project, use `luma install websocket@0.1.0` and add the
-native libraries listed in the example to your application manifest.
+The catalog release `luma install websocket@0.1.0` exchanges text
+messages. For binary messages in 0.2.0, put this checkout next to your
+project and run `luma install --path ../library/network/websocket` from
+the project. Add the native libraries listed in the example to your
+application manifest.
 
 ## Build the echo example
 
@@ -57,6 +60,14 @@ Run these operations on a single GLib main context.
    confirm delivery. Keep application queues bounded. Use `closeSocket`
    to request a normal close. Call `release` once per owned reference,
    including each retained connection in the closed callback.
+5. For a binary message, call `readBytes(kind, bytes, out)` inside the
+   message callback with a `Vec<u8>` that you own. It clears the vector,
+   copies the payload and returns true. The payload can be empty or
+   contain NULs. A text message returns false and leaves the vector empty.
+   `sendBytes(connection, data)` sends a `Vec<u8>` or byte array of up to
+   4096 bytes as one binary message. Its result has the same meaning as
+   for `sendText`. Incoming binary messages share the 4096-byte limit.
+   Reading them needs GLib 2.70 or later.
 
 The binding does not provide authentication, delivery acknowledgments,
 persistent queues or a TLS server. Refer to the [server callback](https://libsoup.gnome.org/libsoup-3.0/callback.ServerWebsocketCallback.html)
@@ -69,4 +80,7 @@ With Python 3, the Python `websockets` package and OpenSSL installed, run
 `python3 network/websocket/tests/run.py` from the repository root.
 The tests use loopback sockets and a temporary certificate. They exercise
 origin matching, certificate rejection and explicit trust, fragmented
-messages, binary data, embedded NULs and size limits.
+messages, binary data, embedded NULs and size limits. A [second program](tests/binary.lm)
+echoes binary messages between two Luma peers and exchanges them with a
+Python peer over TLS. Add `--catalog` to run only the checks for the
+published 0.1.0 package.

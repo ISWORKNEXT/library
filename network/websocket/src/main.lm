@@ -13,11 +13,14 @@ extern "C" function soup_session_websocket_connect_finish(session: ptr, result: 
 extern "C" function soup_websocket_connection_set_max_incoming_payload_size(connection: ptr, size: u64);
 extern "C" function soup_websocket_connection_get_state(connection: ptr): i32;
 extern "C" function soup_websocket_connection_send_text(connection: ptr, text: str);
+extern "C" function soup_websocket_connection_send_binary(connection: ptr, data: ptr, length: u64);
 extern "C" function soup_websocket_connection_close(connection: ptr, code: u16, reason: ptr);
 extern "C" function g_signal_connect_data(obj: ptr, signal: str, cb: ptr, data: ptr, destroy: ptr, flags: i32): u64;
 extern "C" function g_object_ref(obj: ptr): ptr;
 extern "C" function g_object_unref(obj: ptr);
 extern "C" function g_bytes_get_data(bytes: ptr, size: ptr): str;
+extern "C" function g_bytes_get_size(bytes: ptr): u64;
+extern "C" function g_bytes_get_region(bytes: ptr, element: u64, offset: u64, count: u64): ptr;
 extern "C" function g_utf8_validate(text: str, length: i64, end: ptr): i32;
 
 // Accept upgrades on IPv4 loopback. The path is a prefix in libsoup.
@@ -92,6 +95,19 @@ export unsafe function readText(kind: i32, bytes: ptr): str {
     return text;
 }
 
+// Copy a binary message into caller-owned storage. The payload can be
+// empty or contain NULs. A false result leaves the vector empty.
+export unsafe function readBytes(kind: i32, bytes: ptr, mut out: Vec<u8>): bool {
+    out.clear();
+    if (kind != 2 || bytes == 0) { return false; }
+    const n = g_bytes_get_size(bytes) as i64;
+    if (n > 4096) { return false; }
+    const data = g_bytes_get_region(bytes, 1, 0, n as u64);
+    if (data == 0) { return n == 0; }
+    for (const i of 0..n) { out.push(memRead8(data + i)); }
+    return true;
+}
+
 export unsafe function isOpen(connection: ptr): bool {
     return connection != 0 && soup_websocket_connection_get_state(connection) == 1;
 }
@@ -99,6 +115,18 @@ export unsafe function isOpen(connection: ptr): bool {
 export unsafe function sendText(connection: ptr, text: str): bool {
     if (!isOpen(connection) || !valid(text)) { return false; }
     soup_websocket_connection_send_text(connection, text);
+    return true;
+}
+
+// libsoup copies the payload before this call returns.
+export unsafe function sendBytes(connection: ptr, data: readonly u8[]): bool {
+    const n = data.len();
+    if (!isOpen(connection) || n > 4096) { return false; }
+    if (n == 0) {
+        soup_websocket_connection_send_binary(connection, 0, 0);
+    } else {
+        soup_websocket_connection_send_binary(connection, addrOf(data[0]), n as u64);
+    }
     return true;
 }
 

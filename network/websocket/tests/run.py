@@ -14,7 +14,10 @@ import websockets
 
 ORIGIN = "http://luma.invalid"
 TEXT = "สวัสดี 🌙"
+FIRST = bytes([0, 255, 0, 7])
+FULL = bytes(range(256)) * 16
 PACKAGE = Path(__file__).resolve().parents[1]
+MODES = (("debug", []), ("release", ["--release"]))
 
 
 def certificate(root):
@@ -28,23 +31,28 @@ def certificate(root):
     return tls, cert
 
 
-async def exercise(binary, tls, cert):
-    async def run(*args, expected):
-        proc = await asyncio.create_subprocess_exec(binary, *args, stdout=subprocess.PIPE,
-                                                    env=dict(os.environ, G_DEBUG="fatal-warnings"))
-        try:
-            output, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-            assert proc.returncode == 0 and output.decode().strip() == expected, (args, output, proc.returncode)
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
+async def run(binary, *args, expected):
+    proc = await asyncio.create_subprocess_exec(binary, *args, stdout=subprocess.PIPE,
+                                                env=dict(os.environ, G_DEBUG="fatal-warnings"))
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+        assert proc.returncode == 0 and output.decode().strip() == expected, (args, output, proc.returncode)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
 
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return str(sock.getsockname()[1])
+
+
+async def exercise(binary, tls, cert):
     for origin, expected in ((ORIGIN, "echo ok"), ("http://other.invalid", "rejected")):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = str(sock.getsockname()[1])
-        await run("local", port, f"ws://127.0.0.1:{port}/echo", origin, expected=expected)
+        port = free_port()
+        await run(binary, "local", port, f"ws://127.0.0.1:{port}/echo", origin, expected=expected)
 
     received = []
 
@@ -59,11 +67,32 @@ async def exercise(binary, tls, cert):
             port = str(server.sockets[0].getsockname()[1])
             args = ["remote", port, f"wss://127.0.0.1:{port}/echo", ORIGIN]
             if not received:
-                await run(*args, expected="rejected")
+                await run(binary, *args, expected="rejected")
                 assert not received
-            await run(*args, cert, expected=expected)
+            await run(binary, *args, cert, expected=expected)
     assert received == [TEXT] * 4
     print("PASS", binary.parent.name, "loopback, origin, TLS trust, fragments and invalid payloads")
+
+
+async def exercise_bytes(binary, tls, cert):
+    full = f"binary {len(FULL)} {sum(FULL)}"
+    port = free_port()
+    await run(binary, "local", port, f"ws://127.0.0.1:{port}/echo", ORIGIN,
+              expected=f"binary {len(FIRST)} {sum(FIRST)}\nbinary 0 0\n{full}")
+
+    received = []
+
+    async def peer(ws):
+        received.append(await ws.recv())
+        await ws.send(payload)
+        await ws.wait_closed()
+
+    for payload, expected in ((b"", "binary 0 0"), (FULL, full), (FULL + b"\0", ""), (TEXT, "text")):
+        async with websockets.serve(peer, "127.0.0.1", 0, ssl=tls, compression=None) as server:
+            port = str(server.sockets[0].getsockname()[1])
+            await run(binary, "remote", port, f"wss://127.0.0.1:{port}/echo", ORIGIN, cert, expected=expected)
+    assert received == [FIRST] * 4
+    print("PASS", binary.parent.name, "binary echo, empty and full messages, size limit and text frames")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -84,6 +113,12 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
     else:
         subprocess.run(["luma", "install", "--path", PACKAGE], cwd=root, check=True)
     tls, cert = certificate(root)
-    for mode, flags in (("debug", []), ("release", ["--release"])):
+    for mode, flags in MODES:
         subprocess.run(["luma", "build", *flags], cwd=root, check=True)
         asyncio.run(exercise(root / "build" / mode / "echo", tls, cert))
+    # The published 0.1.0 catalog package has no binary messages.
+    if "--catalog" not in sys.argv:
+        shutil.copy(PACKAGE / "tests/binary.lm", root / "src/main.lm")
+        for mode, flags in MODES:
+            subprocess.run(["luma", "build", *flags], cwd=root, check=True)
+            asyncio.run(exercise_bytes(root / "build" / mode / "echo", tls, cert))
