@@ -21,9 +21,9 @@ PACKAGE = Path(__file__).resolve().parents[1]
 MODES = (("debug", []), ("release", ["--release"]))
 
 
-def certificate(root):
-    cert = root / "server.pem"
-    key = root / "key.pem"
+def certificate(root, name="server"):
+    cert = root / f"{name}.pem"
+    key = root / f"{name}-key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                     "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-keyout", key, "-out", cert], stderr=subprocess.PIPE, check=True)
@@ -146,6 +146,24 @@ async def exercise_limits(binary, tls, cert):
     print("PASS", binary.parent.name, "default and raised limits, large frames and fragmented messages")
 
 
+async def exercise_trust(binary, tls, cert):
+    received = []
+
+    async def peer(ws):
+        received.append(await ws.recv())
+        await ws.send(TEXT)
+        await ws.wait_closed()
+
+    _, other = certificate(cert.parent, "other")
+    for ca, expected in ((cert, "echo ok"), ("", "rejected"), (other, "rejected"),
+                         (os.path.relpath(cert), "invalid")):
+        async with websockets.serve(peer, "127.0.0.1", 0, ssl=tls, compression=None) as server:
+            port = str(server.sockets[0].getsockname()[1])
+            await run(binary, f"wss://127.0.0.1:{port}/echo", ca, expected=expected)
+    assert received == [TEXT]
+    print("PASS", binary.parent.name, "a private certificate file, system trust, another certificate and invalid paths")
+
+
 def outside_address():
     """Return an IPv4 address of this host other than loopback, if it has one."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -205,7 +223,8 @@ libs = ["soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
     # The published 0.1.0 catalog package has only the text calls.
     if "--catalog" not in sys.argv:
         for source, scenario in (("binary.lm", exercise_bytes), ("protocol.lm", exercise_protocols),
-                                 ("limit.lm", exercise_limits), ("listen.lm", exercise_listeners)):
+                                 ("limit.lm", exercise_limits), ("listen.lm", exercise_listeners),
+                                 ("trust.lm", exercise_trust)):
             shutil.copy(PACKAGE / "tests" / source, root / "src/main.lm")
             for mode, flags in MODES:
                 subprocess.run(["luma", "build", *flags], cwd=root, check=True)
